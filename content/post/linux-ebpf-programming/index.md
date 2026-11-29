@@ -221,7 +221,7 @@ sudo bash lab.sh direct
 - netns 不落盘，重启就没了，里面的 veth 跟着消失。重跑 `sudo bash lab.sh direct` 就行。
 - 脚本拒绝在已有 `nslab-*` 上重建，上一轮没拆会报 `nslab namespace exists` 并退出。这时先 `sudo bash lab.sh clean`。
 
-接下来编译、加载、挂载、读 map、卸载：
+接下来编译、加载、挂载、打三个包、读 map、卸载：
 
 ```bash
 clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
@@ -229,12 +229,18 @@ clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
 
 bpftool prog load xdp_ping.bpf.o /sys/fs/bpf/xdp_ping type xdp
 ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp
+
+# 从另一端打三个包，全被丢
+ip netns exec nslab-a ping -c 3 10.77.1.2
+
+# 再看计数
 bpftool map dump name stats
+
 ip netns exec nslab-b ip link set dev b0 xdp off
 rm -rf /sys/fs/bpf/xdp_ping
 ```
 
-从 `nslab-a` 打 `nslab-b`，`ip netns exec nslab-a ping -c 3 10.77.1.2` 三个包全部丢失：
+三个 echo request 一个都没回来（全丢时 `ping` 的退出码是 1，写进脚本要接 `|| true`）：
 
 ```
 3 packets transmitted, 0 received, 100% packet loss
@@ -702,6 +708,10 @@ struct __sk_buff {
 ip netns exec nslab-b tc qdisc add dev b0 clsact
 ip netns exec nslab-b tc filter add dev b0 egress bpf da obj tc_ping.bpf.o sec tc
 ip netns exec nslab-b tc filter show dev b0 egress
+
+# 从 b0 发三个包，全部被丢
+ip netns exec nslab-b ping -c 3 10.77.1.1
+bpftool map dump name tc_stats -p
 ```
 
 `tc filter show` 的输出里能看到 `direct-action not_in_hw id 699 name tc_ping ... jited`。`not_in_hw` 说明程序跑在主机 CPU 上，没有卸载到网卡。
