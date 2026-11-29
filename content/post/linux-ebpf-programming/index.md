@@ -2,7 +2,7 @@
 title: "Linux eBPF 编程：从字节码到挂载点的接口"
 slug: linux-ebpf-programming
 date: "2026-11-28T20:30:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-29"
 draft: false
 description: "eBPF 的加载、校验、JIT、map 与 helper 怎么用，以及在 XDP、tc、cgroup、sockmap 四个挂载点上怎么写。"
 categories:
@@ -119,7 +119,34 @@ bpftool btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
 
 这个文件有 8 MB 左右，只包含类型定义，不含宏。
 
-### 2.3 一个最小闭环
+### 2.3 代码里的那些宏
+
+libbpf 的程序看着像普通 C，但好几处写法是宏：`SEC()`、`__uint`/`__type`、`bpf_printk`、`__always_inline`。它们不产生任何运行时动作，只把信息写进编译产物的两个地方——ELF 的 section 和 BTF。加载器读的是这两样，宏本身在加载时早就不存在了。
+
+| 写法 | 展开成 | 写进去的是什么 |
+| --- | --- | --- |
+| `SEC("xdp")` | `__attribute__((section("xdp"), used))` | 函数放进名为 `xdp` 的 section，libbpf 按 section 名判断程序类型 |
+| `SEC(".maps")` | 同上，section 名为 `.maps` | 标记这个变量是 map 定义 |
+| `SEC("license")` | 同上 | 许可证字符串，加载器读它决定能否用 GPL-only 的 helper |
+| `__uint(type, BPF_MAP_TYPE_ARRAY)` | `int (*type)[BPF_MAP_TYPE_ARRAY]` | 一个"假字段"，把常量编码进 BTF |
+| `__type(key, __u32)` | `typeof(__u32) *key` | 键的类型，同样进 BTF |
+| `__uint(max_entries, 2)` | `int (*max_entries)[2]` | 条目上限 |
+| `bpf_printk(fmt, ...)` | 见下 | 打印到 `trace_pipe` |
+| `__always_inline` | `inline __attribute__((always_inline))` | 强制内联 |
+
+四件事值得单独说。
+
+**map 定义没有初始化代码。** `int (*type)[2]` 在 C 里是"指向长度为 2 的 int 数组的指针"，一个声明而已。libbpf 在加载前从 BTF 里读出 `type`、`max_entries`、`key`、`value` 四个值，转成 `BPF_MAP_CREATE` 的参数。map 是加载器建的，不是程序运行时建的。
+
+**`SEC()` 里的字符串是约定，不是内核接口。** 内核只认 section 名，不认函数名。`xdp`、`xdp.frags`、`tc`、`cgroup/connect4`、`sockops`、`sk_msg`、`sk_skb` 各对应一种程序类型，8.2–8.5 会逐个用到；写错名字，`bpftool prog load` 会报类型不认识，或者按默认类型猜一个。
+
+**`bpf_printk` 是两层宏。** 它展开成 `___bpf_pick_printk(args)(fmt, ##args)`：参数不超过三个时走 `bpf_trace_printk`，超过三个走 `bpf_trace_vprintk`，后者把参数填进一个 `u64` 数组。格式串必须是字面量，因为宏要在里面开一个 `static const char[]` 放它。
+
+**helper 不是宏。** `bpf_map_lookup_elem` 这些在 `bpf_helper_defs.h` 里声明成函数指针，初值 `(void *) 1`，加载时由 libbpf 按 helper ID 重定位成真实地址。所以一次 helper 调用是间接调用，不是宏展开。
+
+`enum xdp_action` 和 `IPPROTO_ICMP` 在 `vmlinux.h` 里，BTF 保留了这两个枚举；`ETH_P_IP` 不在，得自己补——下节的代码就是这么处理的。CO-RE 那组读字段的宏（`BPF_CORE_READ`）另算，7.3 再展开。
+
+### 2.4 一个最小闭环
 
 下面这段程序统计进入某网卡的 ICMP echo request，并丢掉它们。它包含一个 map、一个 XDP 程序、一个 `SEC()` 标记：
 
@@ -246,7 +273,7 @@ struct bpf_link *link = bpf_program__attach(prog);                 /* 挂载 */
 
 ### 3.3 读拒绝日志
 
-把 2.3 的边界检查删掉，只留读以太网头：
+把 2.4 的边界检查删掉，只留读以太网头：
 
 ```c
 SEC("xdp")
@@ -284,7 +311,7 @@ libbpf: prog 'bad_access': failed to load: -EACCES
 - `(69) r0 = *(u16 *)(r1 +12)` 试图从报文偏移 12 读 2 字节。校验器只知道这个指针的偏移是 0，不知道 12 之后还有没有数据，于是报 `invalid access to packet`。
 - 最后一行 `processed 2 insns` 说明它检查了两条就停了，没有继续往下走。
 
-修法就是 2.3 里那两行 `data + sizeof(*eth) > data_end` 的判断。校验器不理解“以太网头一定是 14 字节”这种业务常识，它只认分支。
+修法就是 2.4 里那两行 `data + sizeof(*eth) > data_end` 的判断。校验器不理解“以太网头一定是 14 字节”这种业务常识，它只认分支。
 
 ### 3.4 谁能加载
 
@@ -947,6 +974,8 @@ bpftool prog load prog.bpf.o /sys/fs/bpf/p 2>&1 | head -40
 - **eBPF**：内核里的一个受限虚拟机，程序经校验后 JIT 成机器码，挂到事件点上执行。
 - **校验器（verifier）**：加载时逐指令做符号执行，证明内存访问在界内、循环有界、指针来源合法。
 - **JIT**：把 eBPF 字节码翻译成宿主机机器码，`bpftool prog show` 的 `jited` 字段非零即生效。
+- **`SEC()`**：把函数或变量放进指定 ELF section 的宏，libbpf 按 section 名推断程序类型，或识别 map 定义与许可证。
+- **`__uint` / `__type`**：map 定义用的宏，把类型、上限、键值类型用变量声明编码进 BTF，加载时被 libbpf 读出。
 - **BTF**：内核类型信息，暴露在 `/sys/kernel/btf/vmlinux`，是 CO-RE 和 `vmlinux.h` 的来源。
 - **CO-RE**：编译一次、多内核运行，靠加载时按目标内核 BTF 重定位结构体字段偏移。
 - **map**：程序与用户态共享的键值存储，类型决定并发语义与访问方式。
