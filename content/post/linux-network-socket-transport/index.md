@@ -2,7 +2,7 @@
 title: "Linux 网络栈（二）：socket、协议队列与应用交付"
 slug: linux-network-socket-transport
 date: "2026-11-22T16:02:00+08:00"
-lastmod: "2026-11-27"
+lastmod: "2026-11-29"
 draft: false
 description: "写成功、被确认、被读走是三个不同时刻：socket 与 sock 各自记住什么，数据在哪个队列上等待，UDP 又为什么不保留没有读完的那部分。"
 categories:
@@ -18,7 +18,14 @@ tags:
 
 这一篇展开[第一篇](/p/linux-network-stack-map/)的块 A、块 B 的前半和块 E：socket 与 sock 各自记住什么，字节在哪个队列上等待，接收侧怎样找到连接并叫醒应用，UDP 又为什么在这里与 TCP 分道。
 
-实验沿用第一篇的 C 程序与直连拓扑脚本。准备步骤（`lab.sh direct`、`wget` 取文件、编译）在第一篇 1.2 已经做过，这里只重复用到的命令。多路复用那一节另有一个程序 `muxdemo.c`，和 `netdemo.c` 一起在第一篇 1.2 下载并编译。实验机是 7.0.0-44，源码对照上游 `v7.0`。
+实验沿用第一篇的 C 程序与直连拓扑脚本。准备步骤（`lab.sh direct`、`wget` 取文件、编译）在第一篇 1.2 已经做过，这里只重复用到的命令。多路复用那一节另有一个程序 `muxdemo.c`，和 `netdemo.c` 一起在第一篇 1.2 下载并编译。端口那一节（2.3–2.7）用单独的 [`port-lab.c`](/p/linux-network-socket-transport/port-lab.c)，六个模式，直接在本机跑，不依赖 netns：
+
+```bash
+wget -q https://lixiaojun2914.github.io/p/linux-network-socket-transport/port-lab.c
+gcc -O2 -Wall -Wextra port-lab.c -o port-lab
+```
+
+实验机是 7.0.0-44，源码对照上游 `v7.0`。
 
 ![socket 对象与两条队列](/p/linux-network-socket-transport/objects.svg)
 
@@ -150,6 +157,223 @@ struct tcp_sock {
 非阻塞描述符不进等待队列，条件不满足直接返回 `EAGAIN`，由调用方自己决定下一轮。
 
 队列由空变非空、由满变不满时，协议栈才去通知等待者。这一步属于块 E，放到 5.1 一起看。
+
+连接建立之前还有一步：本机地址和端口要先落到某个 sock 上，内核才知道后续的包归谁。先看端口在这套对象里怎么存、怎么判冲突。
+
+### 2.3 端口在 sock 的哪个位置
+
+`bind()` 做的事，说到底是把一个端口号记到 sock 上，再把这个 sock 挂进一张按端口组织的表。先看字段：
+
+```c
+struct inet_sock {
+	__be16		inet_sport;	/* 本地端口，网络序，对外的值 */
+	__be16		inet_dport;
+	__u16		inet_num;	/* 本地端口，主机序，查表用 */
+	...
+};
+```
+
+两个字段存的是同一个数，字节序不同。`inet_num` 参与 hash，`inet_sport` 是 `getsockname()` 拿到的值。`connect()` 那条路径里，`__inet_hash_connect()` 成功后会写：
+
+```c
+inet_sk(sk)->inet_num = port;
+inet_sk(sk)->inet_sport = htons(port);
+```
+
+`bind()` 那条路径由 `inet_bind_hash(sk, tb, tb2, port)` 完成同一件事，同时把 sock 挂进 2.4 要讲的桶链。
+
+所以“端口被占用”不是一句抽象的话：它指 bhash 里那个端口对应的桶链上，已经挂着一个地址冲突的 sock。
+
+### 2.4 显式绑定：冲突怎么判
+
+调用路径：
+
+```text
+__sys_bind
+  sockfd_lookup_light
+  sock->ops->bind              inet_stream_ops.bind = inet_bind
+    sk->sk_prot->get_port      tcp_prot.get_port = inet_csk_get_port
+      inet_bhashfn                   按端口找 bhash 桶
+      inet_bhash2_addr_any_conflict  通配地址与具体地址的冲突
+      inet_csk_bind_conflict         同一桶里逐个比较
+      inet_bind_hash                 成功，挂进桶链
+```
+
+`inet_csk_get_port(sk, snum)` 的 `snum` 是主机序端口。传 0 表示让内核选，走 2.5；非 0 就在这张表里做冲突判定。
+
+表有两级：
+
+- **bhash**：按端口 hash。桶里是 `inet_bind_bucket`，一个桶对应一个端口，链上挂着所有绑定这个端口的 sock。
+- **bhash2**：按 (地址, 端口) hash。6.4 之后加的第二级，记录同一端口下不同地址的绑定，`inet_bhash2_addr_any_conflict()` 专门处理通配地址。
+
+冲突比较落在 `inet_csk_bind_conflict()`，地址部分用 `ipv4_rcv_saddr_equal()`。把它的结果整理成表：
+
+| 已有绑定 | 新绑定 | 结果 |
+| --- | --- | --- |
+| `127.0.0.1:8080` | `0.0.0.0:8080` | 冲突，通配覆盖所有本地地址 |
+| `127.0.0.1:8080` | `127.0.0.2:8080` | 不冲突，两个具体地址 |
+| `0.0.0.0:8080` | `127.0.0.1:8080` | 冲突，反过来一样 |
+| 已有 + `SO_REUSEPORT` | 同 uid + `SO_REUSEPORT` | 不冲突，进同一个 reuseport 组 |
+
+`port-lab conflict` 跑出的三行正是前三条：
+
+```text
+bind 127.0.0.1:8080      ok
+listen                   ok
+bind 0.0.0.0:8080        Address already in use
+bind 127.0.0.2:8080      ok
+```
+
+`SO_REUSEADDR` 在这一步不起作用。它设的是 `sk->sk_reuse = SK_CAN_REUSE`，`inet_csk_get_port()` 里能跳过冲突检查的条件是 `sk->sk_reuse == SK_FORCE_REUSE`（内核内部用），或者桶的 `fastreuse > 0` 且当前也是 reuse——而 `TCP_LISTEN` 状态的 sock 会把 `fastreuse` 清掉，不会置正。所以两个 listener 同端口，加了 `SO_REUSEADDR` 仍然失败：
+
+```text
+[SO_REUSEADDR]
+  first bind             ok
+  first listen           ok
+  second bind            Address already in use
+```
+
+`SO_REUSEPORT` 走的是另一条分支：`sk->sk_reuseport = 1`，`inet_csk_bind_conflict()` 里由 `sk_reuseport_match()` 判 uid 和地址，匹配就放行，再调 `reuseport_add_sock()` 把 sock 加进组。两个 socket 都能 bind 并 listen：
+
+```text
+[SO_REUSEPORT]
+  first bind             ok
+  first listen           ok
+  second bind            ok
+  second listen          ok
+```
+
+失败时 `inet_csk_get_port()` 返回 `-EADDRINUSE`，这是 `bind` 报错的唯一来源（端口耗尽除外，见 2.7）。
+
+![端口相关的四张表：bhash、bhash2、ehash 与 reuseport 组](/p/linux-network-socket-transport/port-tables.svg)
+
+### 2.5 不指定端口：两套扫描
+
+`bind(0)` 和 `connect()` 都会自动选端口，但用的是两段不同的代码，扫描方式也不同。
+
+**`bind(0)`**：`inet_csk_get_port(sk, 0)` 里转给 `inet_csk_find_open_port()`：
+
+```c
+inet_sk_get_local_port_range(sk, &low, &high);
+remaining = high - low;
+remaining &= ~1U;                        /* 取偶数个 */
+offset = get_random_u32_below(remaining);
+offset |= 1U;                            /* 起点是奇数 */
+port = low + offset;
+for (i = 0; i < remaining; i += 2, port += 2) {
+	if (inet_is_local_reserved_port(net, port))
+		continue;
+	...
+}
+```
+
+随机起点、步长 2、只扫一半端口。源码注释把用意写明了：`inet_csk_get_port` 分配奇数端口，把偶数留给 `connect()`。
+
+**`connect()` 未 bind**：`inet_hash_connect()` 先算偏移，再交给 `__inet_hash_connect()`：
+
+```c
+port_offset = inet_sk_port_offset(sk);   /* 四元组 hash，不含源端口 */
+...
+offset = table_perturb[port_offset & (SIZE - 1)] + (port_offset >> 32);
+offset %= remaining;
+if (!local_ports)
+	offset &= ~1U;                   /* 起点是偶数 */
+```
+
+`inet_sk_port_offset()` 调 `secure_ipv4_port_ephemeral(rcv_saddr, daddr, dport)`，用本端地址、对端地址、对端端口加一个随机密钥算出偏移；`table_perturb` 再打散一层，防止外部猜到下一个端口。第一轮从偶数端口开始。
+
+奇偶分工的效果是：`bind` 和 `connect` 优先扫不同的端口集合，在同一台机器上同时跑服务端和客户端时少撞车。`port-lab ephemeral` 里三个不 bind 的客户端端口是 58258、58264、58266，全是偶数，正对应 `offset &= ~1U`。
+
+两端可调的开关：
+
+```bash
+sysctl net.ipv4.ip_local_port_range      # 范围，默认 32768 60999
+sysctl net.ipv4.ip_local_reserved_ports  # 从中挖掉一段，留给固定端口服务
+```
+
+`inet_sk_get_local_port_range()` 读前者，`inet_is_local_reserved_port()` 在扫描时跳过后者。
+
+### 2.6 REUSEPORT 怎么在多进程间选
+
+多个 socket 进了同一个 reuseport 组之后，新连接归谁，由 `reuseport_select_sock()` 决定：
+
+```c
+reuse = rcu_dereference(sk->sk_reuseport_cb);
+socks = READ_ONCE(reuse->num_socks);
+if (!prog || !skb)
+	goto select_by_hash;
+...
+select_by_hash:
+	sk2 = reuseport_select_sock_by_hash(reuse, hash, socks);
+```
+
+```c
+i = j = reciprocal_scale(hash, num_socks);
+do {
+	sk = READ_ONCE(reuse->socks[i]);
+	if (sk->sk_state != TCP_ESTABLISHED)
+		return sk;
+	i++;
+	if (i >= num_socks)
+		i = 0;
+} while (i != j);
+```
+
+`reciprocal_scale(hash, n)` 把 32 位 hash 线性映射到 `[0, n)`。没有轮询，也不看哪个进程更闲。`hash` 通常来自 `skb_get_hash()`，也就是四元组；同一个四元组的连接总落到同一个 socket。
+
+`port-lab reuseport` 让两个进程各 listen 同一个端口，连六次：
+
+```text
+child 101038 listening on 8082
+child 101039 listening on 8082
+accepted by 101039
+accepted by 101038
+accepted by 101038
+accepted by 101039
+accepted by 101038
+accepted by 101038
+```
+
+4 比 2。六个源端口 hash 到两个下标，分布不会刚好 3 比 3；连接多了才接近平均。
+
+要自己决定选谁，用 `SO_ATTACH_REUSEPORT_EBPF` 挂一个 `BPF_PROG_TYPE_SK_REUSEPORT` 程序，返回值是 `socks[]` 的下标。挂了程序后走 `bpf_run_sk_reuseport()`，`reciprocal_scale` 那条路就不走了。这是把四层负载均衡做进内核的入口。
+
+### 2.7 扫完还没有端口
+
+`inet_csk_find_open_port()` 把 `remaining` 个端口走完，返回 `NULL`，`inet_csk_get_port()` 带 `-EADDRNOTAVAIL` 返回；`__inet_hash_connect()` 在 `i` 走到 `remaining` 时返回同一个错误。
+
+两个 errno 的来源要分清：
+
+| 场景 | 路径 | errno |
+| --- | --- | --- |
+| `bind` 指定端口，地址冲突 | `inet_csk_bind_conflict` 失败 | `EADDRINUSE` |
+| `bind(0)` 或 `connect()`，扫完无空位 | `inet_csk_find_open_port` / `__inet_hash_connect` 走完 | `EADDRNOTAVAIL` |
+
+把范围收窄到 10 个端口再连 20 次，第 11 次就是这个错误：
+
+```bash
+old=$(sysctl -n net.ipv4.ip_local_port_range)
+sysctl -qw net.ipv4.ip_local_port_range="40000 40009"
+./port-lab exhaust 20
+sysctl -qw net.ipv4.ip_local_port_range="$old"
+```
+
+```text
+range=40000	40009
+connect #11 failed: Cannot assign requested address
+established = 10
+```
+
+十条已建立的连接各占一个源端口，剩下零个，扫描走完就是 `EADDRNOTAVAIL`。生产上不会收窄范围，但几万个端口被 `TIME_WAIT` 或活跃连接占满时，表现一样。
+
+看谁占着：
+
+```bash
+ss -tan state time-wait | wc -l
+ss -s
+```
+
+缓解按代价排：复用连接（连接池、keep-alive）；扩大 `ip_local_port_range`；`net.ipv4.tcp_tw_reuse=1`，只对出向连接有效，且依赖时间戳。
 
 ## 三、写成功、被确认、被读走
 
@@ -331,6 +555,14 @@ ET 不是更快，是把"检查"的责任交给应用。它省掉的是重复报
 | 一次灌 256 KiB | `./muxdemo blast <ip> <port> 262144 6000` |
 | 三种接收策略 | `./muxdemo sink-lt <port>`，换成 `sink-et`、`sink-et-once` |
 | 取服务端计数 | `kill -USR1 <pid>`，读 `epoll_wait`、`read`、`write` |
+| 本机临时端口范围 | `sysctl net.ipv4.ip_local_port_range` |
+| 从范围里保留一段 | `sysctl net.ipv4.ip_local_reserved_ports` |
+| 复现绑定冲突 | `./port-lab conflict` |
+| 对照两个复用选项 | `./port-lab reuse` |
+| 看临时端口怎么分 | `./port-lab ephemeral` |
+| 绑 1024 以下端口 | `sudo ./port-lab priv` |
+| 端口耗尽 | `./port-lab exhaust 20`，先收窄 `ip_local_port_range` |
+| 数 `TIME_WAIT` | `ss -tan state time-wait \| wc -l` |
 
 ## 七、名词解释
 
@@ -345,3 +577,10 @@ ET 不是更快，是把"检查"的责任交给应用。它省掉的是重复报
 - **就绪链表（`rdllist`）**：`epoll` 实例里已经就绪、等 `epoll_wait()` 取走的 fd 列表。
 - **`eppoll_entry`**：`epoll` 挂到目标 socket 等待队列上的回调载体，数据到达时触发 `ep_poll_callback()`。
 - **`EPOLLONESHOT`**：事件报告一次后自动失效，处理完要用 `EPOLL_CTL_MOD` 重新武装，用来保证同一时刻只有一个线程处理同一个 fd。
+- **bhash**：按端口 hash 的绑定表，桶里是 `inet_bind_bucket`，`bind()` 在这一层判端口有没有被占。
+- **bhash2**：6.4 之后加入的第二级绑定表，按 (地址, 端口) 组织，用来区分同一端口下的不同本地地址。
+- **ehash**：按四元组 hash 的已建立连接表，`TIME_WAIT` 的 sock 也挂在这里。
+- **`inet_num` / `inet_sport`**：同一个本地端口的两种存法，前者主机序、参与 hash，后者网络序、对外返回。
+- **`SK_CAN_REUSE` / `SK_REUSEPORT`**：`SO_REUSEADDR` 与 `SO_REUSEPORT` 最终落在 `sk_reuse`、`sk_reuseport` 上的状态，判定分支不同。
+- **reuseport 组（`struct sock_reuseport`）**：同端口、同 uid 的多个 listener 组成的数组，新连接按 `reciprocal_scale(hash, num_socks)` 选下标。
+- **`EADDRINUSE` / `EADDRNOTAVAIL`**：前者指绑定地址与已有绑定冲突，后者指临时端口扫完没有空位。

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" font-family="-apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="p" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#556"/>
+    </marker>
+  </defs>
+
+  <text x="30" y="30" font-size="13" font-weight="600" fill="#334">bind 查上面两张，收包与 connect 查第三张；REUSEPORT 再按第四张选一个</text>
+
+  <rect x="30" y="60" width="230" height="120" rx="6" fill="#eef4fb" stroke="#7aa7cc"/>
+  <text x="145" y="86" text-anchor="middle" font-weight="600">bhash：按端口</text>
+  <text x="145" y="108" text-anchor="middle" font-size="11" fill="#556">inet_bind_bucket</text>
+  <text x="145" y="126" text-anchor="middle" font-size="11" fill="#556">端口 → sock 链</text>
+  <text x="145" y="150" text-anchor="middle" font-size="11" fill="#4f7a3f">回答：这个端口有没有人绑</text>
+
+  <rect x="290" y="60" width="250" height="120" rx="6" fill="#eef4fb" stroke="#7aa7cc"/>
+  <text x="415" y="86" text-anchor="middle" font-weight="600">bhash2：端口 + 地址</text>
+  <text x="415" y="108" text-anchor="middle" font-size="11" fill="#556">inet_bind2_bucket</text>
+  <text x="415" y="126" text-anchor="middle" font-size="11" fill="#556">(地址, 端口) → sock</text>
+  <text x="415" y="150" text-anchor="middle" font-size="11" fill="#4f7a3f">回答：通配与具体地址是否冲突</text>
+
+  <rect x="570" y="60" width="280" height="120" rx="6" fill="#f6f1e8" stroke="#c2a878"/>
+  <text x="710" y="86" text-anchor="middle" font-weight="600">ehash：按四元组</text>
+  <text x="710" y="108" text-anchor="middle" font-size="11" fill="#556">established / timewait</text>
+  <text x="710" y="126" text-anchor="middle" font-size="11" fill="#556">四元组 → sock</text>
+  <text x="710" y="150" text-anchor="middle" font-size="11" fill="#4f7a3f">回答：这个包属于哪条连接</text>
+
+  <rect x="150" y="250" width="480" height="110" rx="6" fill="#e8f5ee" stroke="#79b894"/>
+  <text x="390" y="276" text-anchor="middle" font-weight="600">reuseport 组：sock_reuseport</text>
+  <text x="390" y="298" text-anchor="middle" font-size="11" fill="#556">socks[0 … num_socks)</text>
+  <text x="390" y="318" text-anchor="middle" font-size="11" fill="#556">index = reciprocal_scale(hash, num_socks)</text>
+  <text x="390" y="340" text-anchor="middle" font-size="11" fill="#4f7a3f">回答：新连接交给哪个进程</text>
+
+  <line x1="260" y1="120" x2="285" y2="120" stroke="#556" marker-end="url(#p)"/>
+  <text x="272" y="110" text-anchor="middle" font-size="10" fill="#666">再查</text>
+
+  <line x1="145" y1="180" x2="145" y2="245" stroke="#556" marker-end="url(#p)"/>
+  <line x1="145" y1="245" x2="145" y2="245" stroke="#556"/>
+  <text x="152" y="215" font-size="10" fill="#666">SO_REUSEPORT 加入组</text>
+
+  <line x1="630" y1="250" x2="700" y2="185" stroke="#556" stroke-dasharray="4 3" marker-end="url(#p)"/>
+  <text x="636" y="232" font-size="10" fill="#666">选中的 sock</text>
+</svg>
