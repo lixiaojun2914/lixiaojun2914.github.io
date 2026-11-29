@@ -22,7 +22,7 @@ tags:
 
 ## 一、五个 hook 与五条链
 
-![五条 hook 在三条路径上的位置：input 与 forward 在路由判定处分叉，output 与 forward 在 postrouting 汇合后才进邻居](/p/linux-network-netfilter-conntrack/hooks.svg)
+![五条 hook 在三条路径上的位置：input 与 forward 在路由判定处分叉，output 与 forward 在 postrouting 汇合后才进邻居](/p/linux-network-netfilter-conntrack/hooks.svg?v=20261129)
 
 | hook | 在哪里 |
 | --- | --- |
