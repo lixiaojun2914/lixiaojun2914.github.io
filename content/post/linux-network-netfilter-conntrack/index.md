@@ -117,7 +117,7 @@ sudo ip netns exec nslab-r iptables -t mangle -L -v -n
 
 `-L -v -n` 的 `pkts` 列就是每条规则的匹配包数。三种流量下的读数：
 
-| 链 | A→B 转发（6 包） | R 自己 ping B（3 + 3） | B→A 转发（6 包） |
+| 链 | A→B 转发（6 包：3 + 3） | R 自己 ping B（3 + 3） | B→A 转发（6 包：3 + 3） |
 | --- | --- | --- | --- |
 | mangle PREROUTING | 6 | 3 | 6 |
 | mangle INPUT | 0 | 3 | 0 |
@@ -134,7 +134,7 @@ sudo ip netns exec nslab-r iptables -t mangle -L -v -n
 
 - 转发的 ping 只碰 `PREROUTING`、`FORWARD`、`POSTROUTING`，`INPUT` 和 `OUTPUT` 是 0——它既不是交给本机，也不是本机产生。
 - R 自己 ping B 时，发出的 3 个请求走 `OUTPUT`、`POSTROUTING`，B 回来的 3 个回包走 `PREROUTING`、`INPUT`，`FORWARD` 是 0。同一轮里两份计数分别属于两个方向。
-- B ping A 是纯转发，但一轮里两个方向各 3 个包，所以三条链都是 6。
+- 只在 B 上敲了 `ping -c 3`，但 ICMP 是来回的：3 个 echo request 从 B 到 A，A 的协议栈自动回 3 个 echo reply。两个方向都穿过 R，也都不是交给 R 本机、不是 R 产生，所以三条链各记 6。这个 6 是双向合计，不是 ping 了 6 次。
 - filter 表没有 `PREROUTING` 和 `POSTROUTING` 两行，不是漏了，是这个表不挂在那两条链上。
 
 ## 二、有状态 NAT 只在首包上做决定
