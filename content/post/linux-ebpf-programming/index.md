@@ -206,26 +206,47 @@ int xdp_ping(struct xdp_md *ctx)
 char _license[] SEC("license") = "GPL";
 ```
 
-编译、加载、挂载、读 map、卸载：
+**先把链路建起来。** 后面几个挂载点都往 `ns2` 的 `veth2` 上挂，这套环境只建一次：
+
+```bash
+ip netns add ns1
+ip netns add ns2
+ip link add veth1 type veth peer name veth2
+ip link set veth1 netns ns1
+ip link set veth2 netns ns2
+ip netns exec ns1 ip addr add 10.0.0.1/24 dev veth1
+ip netns exec ns2 ip addr add 10.0.0.2/24 dev veth2
+ip netns exec ns1 ip link set veth1 up
+ip netns exec ns2 ip link set veth2 up
+ip netns exec ns1 ip link set lo up
+ip netns exec ns2 ip link set lo up
+```
+
+有两件事会让命令直接卡住，都不是程序的问题：
+
+- `veth2` 建在 `ns2` 里，host 的命名空间看不到它。在 host 上敲 `ip link set dev veth2 xdp ...` 会返回 `Cannot find device "veth2"`。要么先 `ip netns exec ns2 bash` 进到 `ns2` 里再敲，要么给每条命令加 `ip netns exec ns2` 前缀；本文用前缀，可以直接复制。
+- netns 不落盘，重启就没了，命名空间里的 veth 跟着一起消失。重跑上面这几行即可（同目录的 `setup-netns.sh` 就是这段，可重复执行）。
+
+接下来编译、加载、挂载、读 map、卸载：
 
 ```bash
 clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
       -Wno-missing-declarations -c xdp_ping.bpf.c -o xdp_ping.bpf.o
 
 bpftool prog load xdp_ping.bpf.o /sys/fs/bpf/xdp_ping type xdp
-ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp
+ip netns exec ns2 ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp
 bpftool map dump name stats
-ip link set dev veth2 xdp off
+ip netns exec ns2 ip link set dev veth2 xdp off
 rm -f /sys/fs/bpf/xdp_ping
 ```
 
-在 `ns2` 里 ping `ns1`，三个包全部丢失：
+从 `ns1` 打 `ns2`，`ip netns exec ns1 ping -c 3 10.0.0.2` 三个包全部丢失：
 
 ```
 3 packets transmitted, 0 received, 100% packet loss
 ```
 
-`bpftool map dump name stats` 会打出两个同名 map：一个是上一轮残留的（计数 0），一个是本次挂载的（计数 3）。按名字 dump 命中多个 map 的情况在 5.4 节展开。
+`bpftool map dump name stats` 应当只打出一个 map，`key 0` 计数 3。如果之前跑过别的实验，会打出两个同名的：一个是残留的（计数 0），一个是本次挂载的（计数 3）。按名字 dump 命中多个 map 的情况在 5.4 节展开。
 
 `bpftool prog show` 能看到程序已经 JIT：
 
@@ -634,15 +655,15 @@ struct xdp_md {
 挂载脚本先试 native，失败再退 generic：
 
 ```bash
-if ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
+if ip netns exec ns2 ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
 	echo "native"
 else
-	ip link set dev veth2 xdpgeneric obj xdp_ping.bpf.o sec xdp
+	ip netns exec ns2 ip link set dev veth2 xdpgeneric obj xdp_ping.bpf.o sec xdp
 	echo "generic"
 fi
 ```
 
-`ip -d link show veth2` 的输出里能看到 `prog/xdp id 449 name xdp_ping ... jited`，`jited` 说明走的是 JIT 后的机器码。
+`ip netns exec ns2 ip -d link show veth2` 的输出里能看到 `prog/xdp id 449 name xdp_ping ... jited`，`jited` 说明走的是 JIT 后的机器码。
 
 **能力边界**：
 
@@ -684,9 +705,9 @@ struct __sk_buff {
 挂载时必须加 `da`（direct-action），否则返回值被解释成 classid，需要再配一个 class 才能生效。
 
 ```bash
-tc qdisc add dev veth2 clsact
-tc filter add dev veth2 egress bpf da obj tc_ping.bpf.o sec tc
-tc filter show dev veth2 egress
+ip netns exec ns2 tc qdisc add dev veth2 clsact
+ip netns exec ns2 tc filter add dev veth2 egress bpf da obj tc_ping.bpf.o sec tc
+ip netns exec ns2 tc filter show dev veth2 egress
 ```
 
 `tc filter show` 的输出里能看到 `direct-action not_in_hw id 467 name tc_ping ... jited`。`not_in_hw` 说明程序跑在主机 CPU 上，没有卸载到网卡。
