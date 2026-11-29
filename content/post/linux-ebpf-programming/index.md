@@ -505,7 +505,7 @@ const struct bpf_func_proto bpf_map_lookup_elem_proto = {
 
 `bpf_printk` 是宏，展开成 `bpf_trace_printk`，最多三个参数，输出到 `/sys/kernel/debug/tracing/trace_pipe`。它每次调用都要格式化字符串，成本高，只适合调试；生产环境用 ringbuf。
 
-`sock_ops` 实验里用它确认回调确实触发：
+8.5 的 `sock_ops` 实验（`sockops_track.bpf.c`，挂在 cgroup 上）用它确认回调确实触发：
 
 ```
 python3-97974  [001] ...11 101453.427904: bpf_trace_printk: op=4 port=33516 ret=0
