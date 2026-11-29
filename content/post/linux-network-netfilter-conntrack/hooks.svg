@@ -1,1 +1,63 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600" viewBox="0 0 1000 600" role="img" aria-labelledby="t d"><title id="t">Netfilter：三条路径，共用不同 hook</title><desc id="d">接收经 prerouting 后区分本地 input 或 forward；本机发送经过 output。</desc><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7b91"/></marker></defs><rect width="1000" height="600" rx="18" fill="#f8fafc"/><g font-family="-apple-system,BlinkMacSystemFont,Arial,sans-serif" fill="#23354d"><text x="40" y="48" font-size="24" font-weight="700">Netfilter：三条路径，共用不同 hook</text><rect x="35" y="100" width="210" height="90" rx="12" fill="#eaf3ff" stroke="#2765b1" stroke-width="1.5"/><text x="53" y="131" font-size="19" fill="#2765b1">设备接收</text><rect x="335" y="100" width="270" height="90" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/><text x="353" y="131" font-size="19" fill="#23775b">prerouting → 路由</text><path d="M245 145 L335 145" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/><rect x="705" y="100" width="250" height="90" rx="12" fill="#f2edfc" stroke="#7450ac" stroke-width="1.5"/><text x="723" y="131" font-size="19" fill="#7450ac">input → 本机协议</text><path d="M605 145 L705 145" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/><rect x="335" y="300" width="270" height="90" rx="12" fill="#fff2df" stroke="#ad641b" stroke-width="1.5"/><text x="353" y="331" font-size="19" fill="#ad641b">forward</text><path d="M470 190 L470 300" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/><rect x="35" y="300" width="210" height="90" rx="12" fill="#eaf3ff" stroke="#2765b1" stroke-width="1.5"/><text x="53" y="331" font-size="19" fill="#2765b1">本机 → output</text><rect x="705" y="300" width="250" height="90" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/><text x="723" y="331" font-size="19" fill="#23775b">postrouting</text><path d="M605 345 L705 345" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/><path d="M140 390 V440 H830 V390" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/><rect x="705" y="480" width="250" height="80" rx="12" fill="#eaf3ff" stroke="#2765b1" stroke-width="1.5"/><text x="723" y="511" font-size="19" fill="#2765b1">邻居 / 设备输出</text><path d="M830 390 L830 480" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="660" viewBox="0 0 1000 660" role="img" aria-labelledby="t d">
+<title id="t">Netfilter：五个 hook 落在三条路径的哪个位置</title>
+<desc id="d">接收经 prerouting 后按路由分给 input 或 forward；本机产生的包经 output；output 与 forward 都汇入 postrouting，之后才进邻居与设备。</desc>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7b91"/></marker>
+</defs>
+<rect width="1000" height="660" rx="18" fill="#f8fafc"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Arial,sans-serif" fill="#23354d">
+<text x="40" y="44" font-size="24" font-weight="700">Netfilter：五个 hook 落在三条路径的哪个位置</text>
+
+<rect x="60" y="64" width="170" height="76" rx="12" fill="#eaf3ff" stroke="#2765b1" stroke-width="1.5"/>
+<text x="145" y="94" font-size="18" fill="#2765b1" text-anchor="middle">设备接收</text>
+<text x="145" y="118" font-size="13" fill="#5a7290" text-anchor="middle">驱动 / NAPI</text>
+
+<rect x="290" y="64" width="180" height="76" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/>
+<text x="380" y="94" font-size="18" fill="#23775b" text-anchor="middle">prerouting</text>
+<text x="380" y="118" font-size="13" fill="#5a8b76" text-anchor="middle">DNAT 在这里做</text>
+
+<rect x="530" y="56" width="190" height="92" rx="12" fill="#f2edfc" stroke="#7450ac" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="625" y="88" font-size="17" fill="#7450ac" text-anchor="middle">路由判定</text>
+<text x="625" y="112" font-size="13" fill="#7d64a8" text-anchor="middle">目的地址是本机？</text>
+<text x="625" y="132" font-size="12" fill="#8b7aa8" text-anchor="middle">不是 hook</text>
+
+<rect x="780" y="64" width="150" height="76" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/>
+<text x="855" y="100" font-size="18" fill="#23775b" text-anchor="middle">input</text>
+<text x="855" y="122" font-size="13" fill="#5a8b76" text-anchor="middle">filter 主战场</text>
+
+<rect x="780" y="190" width="150" height="76" rx="12" fill="#f2edfc" stroke="#7450ac" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="855" y="220" font-size="17" fill="#7450ac" text-anchor="middle">本机协议栈</text>
+<text x="855" y="242" font-size="13" fill="#7d64a8" text-anchor="middle">TCP / UDP</text>
+
+<rect x="530" y="190" width="190" height="76" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/>
+<text x="625" y="226" font-size="18" fill="#23775b" text-anchor="middle">forward</text>
+<text x="625" y="248" font-size="13" fill="#5a8b76" text-anchor="middle">转发放行或丢弃</text>
+
+<rect x="780" y="300" width="150" height="76" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5"/>
+<text x="855" y="330" font-size="18" fill="#23775b" text-anchor="middle">output</text>
+<text x="855" y="352" font-size="13" fill="#5a8b76" text-anchor="middle">路由已定</text>
+
+<rect x="520" y="400" width="360" height="80" rx="12" fill="#e9f7f1" stroke="#23775b" stroke-width="1.5" stroke-dasharray="0"/>
+<text x="700" y="430" font-size="19" fill="#23775b" text-anchor="middle" font-weight="600">postrouting</text>
+<text x="700" y="454" font-size="13" fill="#5a8b76" text-anchor="middle">SNAT / MASQUERADE 在这里做，改完才解析邻居</text>
+
+<rect x="520" y="540" width="360" height="76" rx="12" fill="#eaf3ff" stroke="#2765b1" stroke-width="1.5"/>
+<text x="700" y="572" font-size="18" fill="#2765b1" text-anchor="middle">邻居解析 → qdisc → 设备</text>
+<text x="700" y="594" font-size="13" fill="#5a7290" text-anchor="middle">此时地址已不能再改</text>
+
+<path d="M230 102 L286 102" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<path d="M470 102 L526 102" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<path d="M720 102 L776 102" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<text x="748" y="92" font-size="12" fill="#5a8b76" text-anchor="middle">是本机</text>
+<path d="M625 148 L625 186" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<text x="633" y="172" font-size="12" fill="#ad641b">不是本机</text>
+<path d="M855 140 L855 186" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<path d="M855 266 L855 296" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<text x="843" y="286" font-size="12" fill="#7450ac" text-anchor="end">本机产生新包</text>
+<path d="M625 266 L625 396" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<text x="633" y="330" font-size="12" fill="#ad641b">转发出向</text>
+<path d="M855 376 L855 396" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<path d="M700 480 L700 536" fill="none" stroke="#6b7b91" stroke-width="2" marker-end="url(#a)"/>
+<text x="710" y="512" font-size="12" fill="#5a7290">唯一的出口汇聚点</text>
+</g>
+</svg>

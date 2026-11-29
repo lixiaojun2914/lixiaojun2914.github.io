@@ -2,7 +2,7 @@
 title: "Linux 网络栈（十）：Netfilter、四表五链、连接跟踪与 NAT"
 slug: linux-network-netfilter-conntrack
 date: "2026-11-22T16:10:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-29"
 draft: false
 description: "四张表分别挂在五条链上，包到底走过哪几条；连接跟踪在什么条件下才开始记、条目怎么读、什么时候消失；NAT 又怎么借用这份状态。"
 categories:
@@ -22,15 +22,17 @@ tags:
 
 ## 一、五个 hook 与五条链
 
-![IPv4 本地发送、接收和转发分别经过不同 Netfilter hook](/p/linux-network-netfilter-conntrack/hooks.svg)
+![五条 hook 在三条路径上的位置：input 与 forward 在路由判定处分叉，output 与 forward 在 postrouting 汇合后才进邻居](/p/linux-network-netfilter-conntrack/hooks.svg)
 
 | hook | 在哪里 |
 | --- | --- |
 | prerouting | 收上来之后，输入路由判断之前 |
 | input | 交给本机上层协议之前 |
 | forward | 判定要转发之后，输出之前 |
-| output | 本机产生的流量，出路由之前 |
-| postrouting | 输出后段，本机发送和转发都经过 |
+| output | 本机产生的流量，路由定下之后、交给邻居之前 |
+| postrouting | 唯一的出口汇聚点，本机发送和转发都经过，之后才做邻居解析 |
+
+两条出口路径在 `postrouting` 汇合：本机发送从 `output` 下来，转发从 `forward` 下来，都要先过 `postrouting`，再进邻居解析和 qdisc。顺序不能反——SNAT 改的是源地址，邻居解析、校验和都要用改完之后的地址，所以 `nat` 表的 SNAT 只能挂在这里。
 
 五个 hook 对应五条链的名字：`PREROUTING`、`INPUT`、`FORWARD`、`OUTPUT`、`POSTROUTING`。表是规则的容器，不同的表只挂在其中几条链上：
 
