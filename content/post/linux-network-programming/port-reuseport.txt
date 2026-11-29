@@ -1,0 +1,8 @@
+child 101100 listening on 8082
+child 101101 listening on 8082
+accepted by 101101
+accepted by 101100
+accepted by 101101
+accepted by 101101
+accepted by 101100
+accepted by 101100

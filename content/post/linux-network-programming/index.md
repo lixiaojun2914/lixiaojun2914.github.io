@@ -2,7 +2,7 @@
 title: "Linux 网络编程：socket 接口、枚举与四种多路复用"
 slug: linux-network-programming
 date: "2026-11-28T19:50:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-29"
 draft: false
 description: "socket 一族的参数、枚举和返回值怎么用对，select、poll、epoll、io_uring 各写一遍，最后按接口形状比较。"
 categories:
@@ -16,12 +16,14 @@ tags:
 
 协议栈内部怎么走不在本篇展开。[《Linux 网络栈（二）》](/p/linux-network-socket-transport/)讲 `send q`、`recv q`、等待队列和就绪通知，那是"数据在哪、谁唤醒谁"；本篇讲"函数怎么调"。需要机制时去那一篇看。
 
-程序是 [`net-lab.c`](/p/linux-network-programming/net-lab.c)，一个文件带九个模式：
+程序是 [`net-lab.c`](/p/linux-network-programming/net-lab.c)，一个文件带九个模式；端口那一节（2.5）另有 [`port-lab.c`](/p/linux-network-programming/port-lab.c)，六个模式：
 
 ```bash
 wget -q https://lixiaojun2914.github.io/p/linux-network-programming/net-lab.c
+wget -q https://lixiaojun2914.github.io/p/linux-network-programming/port-lab.c
 sudo apt install -y liburing-dev          # io_uring 部分用 liburing
 gcc -O2 -Wall -Wextra net-lab.c -o net-lab -luring
+gcc -O2 -Wall -Wextra port-lab.c -o port-lab
 ```
 
 运行环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU。
@@ -212,7 +214,171 @@ setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
 
 服务端重启时，上一个进程留下的连接处于 `TIME_WAIT`，端口还在被占用，`bind` 会返回 `EADDRINUSE`。`SO_REUSEADDR` 允许绑定这种状态下的地址，是重启调试的必需品。
 
-`SO_REUSEPORT` 是另一回事：允许多个 socket 绑同一个端口，内核在它们之间做负载分担，多进程服务常用。两个选项名字像，作用不同。
+`SO_REUSEPORT` 是另一回事：允许多个 socket 绑同一个端口，内核在它们之间做负载分担，多进程服务常用。两个选项名字像，作用不同，具体差别见 2.5。
+
+### 2.5 端口：分配、冲突与耗尽
+
+前面 `bind` 里出现过的 `htons(8080)`、`htons(0)`、`EADDRINUSE`、`SO_REUSEADDR`，都是端口这一层的接口。这一节把它们连起来：端口从哪来，什么情况算冲突，两个复用选项各放开什么，以及客户端为什么会把端口用光。
+
+#### 2.5.1 16 位，0 是特殊值
+
+端口是 `uint16_t`，范围 0–65535。其中 0 不是一个可用端口，而是 `bind` 时的“由内核分配”，真正绑上的值要用 `getsockname` 取回（2.1 的例子就是这么做的）。
+
+按用途分三段：
+
+| 范围 | 用途 | 约束 |
+| --- | --- | --- |
+| 1–1023 | 特权端口 | 需要 `CAP_NET_BIND_SERVICE`，普通用户绑会失败 |
+| 1024–49151 | 注册端口 | 无特权限制，约定俗成给固定服务用 |
+| 49152–65535 | 动态端口 | IANA 划给临时连接，Linux 实际不用这一段 |
+
+非 root 绑 80：
+
+```
+$ ./port-lab priv
+bind 0.0.0.0:80          Permission denied
+```
+
+`errno` 是 `EACCES`，不是 `EADDRINUSE`。很多“端口被占用”的误判就出在这里：`Permission denied` 和 `Address already in use` 是两个完全不同的原因。
+
+#### 2.5.2 客户端端口从哪来
+
+客户端不 `bind` 就 `connect` 时，内核从 `net.ipv4.ip_local_port_range` 里挑一个：
+
+```bash
+$ sysctl net.ipv4.ip_local_port_range
+net.ipv4.ip_local_port_range = 32768	60999
+```
+
+注意这段是 32768 起，不是 IANA 的 49152。`getsockname` 能看到内核给的值：
+
+```
+$ ./port-lab ephemeral
+client local port = 58258
+client local port = 58264
+client local port = 58266
+```
+
+三个端口不连续。内核不是从范围起点顺序分配，而是先按四元组算出一个起点，再从起点开始顺序找可用的端口，中间被占用的会跳过。所以 `ss` 里客户端端口看起来是散的，这不代表分配有问题。
+
+同一台机器上还有两个相关开关：
+
+- `net.ipv4.ip_local_reserved_ports`：从动态范围里挖掉一段，留给要固定端口的服务，避免被临时连接抢占。
+- 每个 netns 有独立的端口空间，容器里绑 8080 和宿主机绑 8080 不冲突。
+
+想指定客户端的源端口，就在 `connect` 之前自己 `bind`。代价是这个端口在连接关闭后进入 `TIME_WAIT`，再次 `bind` 会失败，除非设了 `SO_REUSEADDR`。
+
+#### 2.5.3 冲突的粒度是地址加端口
+
+“端口冲突”不是端口号相同就冲突，判定依据是协议、本地地址、本地端口三者：
+
+```
+$ ./port-lab conflict
+bind 127.0.0.1:8080      ok
+listen                   ok
+bind 0.0.0.0:8080        Address already in use
+bind 127.0.0.2:8080      ok
+```
+
+三条结果对应三条规则：
+
+- `0.0.0.0` 是通配地址，覆盖本机所有地址，所以它和已经存在的 `127.0.0.1:8080` 冲突。
+- 两个不同的具体地址可以绑同一个端口，不需要任何选项。`127.0.0.2` 也在 `127.0.0.0/8` 里，但它是另一个地址，可以共存。
+- 通配在前、具体地址在后，具体地址仍然可以绑（内核按最具体的地址匹配）。
+
+已经建立的连接是另一套规则：一条 TCP 连接由四元组唯一确定，四元组不同就可以共存。同一进程先 `bind` 一个源端口，再连同一个目的地址端口，第二次 `connect` 会失败（`EADDRNOTAVAIL`），因为四元组和第一条完全一样。
+
+#### 2.5.4 两个复用选项各放开什么
+
+把两个 `bind` 放在一起，三组对照：
+
+```
+[no option]
+  first bind             ok
+  first listen           ok
+  second bind            Address already in use
+[SO_REUSEADDR]
+  first bind             ok
+  first listen           ok
+  second bind            Address already in use
+[SO_REUSEPORT]
+  first bind             ok
+  first listen           ok
+  second bind            ok
+  second listen          ok
+```
+
+结论比名字清楚：
+
+- 不加选项，第二个 `bind` 直接失败。
+- `SO_REUSEADDR` 救不了这个场景：它放开的是 `TIME_WAIT` 状态的地址绑定（2.4 讲的重启场景），不是让两个 `LISTEN` 共存。
+- `SO_REUSEPORT` 才能让多个 socket 同时绑同一地址端口，且每个都要 `listen`。
+
+`SO_REUSEPORT` 有两个附加条件：所有 socket 必须属于同一用户（uid 相同），并且在同一 netns 里。分发方式是按四元组 hash 选一个 socket，不是轮询。两个进程各持有监听 socket，连六次：
+
+```
+child 101038 listening on 8082
+child 101039 listening on 8082
+accepted by 101039
+accepted by 101038
+accepted by 101038
+accepted by 101039
+accepted by 101038
+accepted by 101038
+```
+
+4 比 2，不是 3 比 3。hash 分布天然不会均匀，连接数少的时候偏差更明显。想均匀，得靠更多连接数摊平，或者自己在应用层做调度。
+
+一个容易混的点：UDP 下 `SO_REUSEADDR` 的语义与 TCP 不同，它允许多个 socket 绑同一端口去收多播或广播，这在 TCP 下做不到。看到“UDP 服务用 `SO_REUSEADDR` 绑同端口”不要按 TCP 的规则理解。
+
+#### 2.5.5 端口耗尽
+
+客户端端口不是无限的。大量短连接同时存在时，`ip_local_port_range` 会被占满，`connect` 返回：
+
+```
+connect #11 failed: Cannot assign requested address
+established = 10
+```
+
+这次把范围收窄到 10 个端口再跑，是为了在几秒内复现：
+
+```bash
+old=$(sysctl -n net.ipv4.ip_local_port_range)
+sysctl -qw net.ipv4.ip_local_port_range="40000 40009"
+./port-lab exhaust 20
+sysctl -qw net.ipv4.ip_local_port_range="$old"
+```
+
+`errno` 是 `EADDRNOTAVAIL`。生产上不会收窄范围，但效果一样：几万个端口被 `TIME_WAIT` 或活跃连接占满，新连接就建不出来。常见诱因是短连接 + 高频调用下游，连接池没复用。
+
+缓解手段按代价排：
+
+- 复用连接（keep-alive、连接池），这是根治。
+- 扩大 `ip_local_port_range`，把上限推到 65535。
+- `net.ipv4.tcp_tw_reuse=1`，允许出向连接复用 `TIME_WAIT` 的端口，依赖时间戳，只在客户端侧有效。
+
+`ss` 里能直接看到占用情况，`TIME-WAIT` 那两行就是 2.5.2 实验留下的：
+
+```
+State     Recv-Q Send-Q  Local Address:Port  Peer Address:Port
+LISTEN    0      4096    127.0.0.53%lo:53     0.0.0.0:*
+LISTEN    0      4096    127.0.0.54:53        0.0.0.0:*
+LISTEN    0      4096    0.0.0.0:22           0.0.0.0:*
+TIME-WAIT 0      0       127.0.0.1:8083       127.0.0.1:58266
+TIME-WAIT 0      0       127.0.0.1:8083       127.0.0.1:41354
+```
+
+第一列是状态，第二、三列是收发队列，第四列本地地址端口，第五列对端。数某一列里有多少个 `TIME-WAIT`，就知道端口被占了多少。
+
+#### 2.5.6 看端口的几个入口
+
+- `getsockname(fd, ...)`：取本地地址端口，`bind(0)` 之后必须调它才知道真实端口。
+- `getpeername(fd, ...)`：取对端地址端口，`accept` 时没保存 `addr` 也能事后补。
+- `ss -tan` / `ss -tanp`：全局视图，`-p` 带进程。
+- `ss -ltn`：只看监听。
+- `/proc/net/tcp`：端口是十六进制，`0x1F90` 是 8080，排查脚本里常见。
+
+端口这一层没有独立的系统调用，全部挂在 `bind`、`connect`、`setsockopt` 上。把这几个函数的返回值和 `errno` 分清，端口问题基本都能定位。
 
 ## 三、客户端：connect 与地址解析
 
@@ -900,6 +1066,8 @@ mode=uring conns=8 accepted=8 bytes=56 loops=24
 | epoll | `epoll_create1`、`epoll_ctl(ep, op, fd, &ev)`、`epoll_wait` |
 | io_uring | `io_uring_queue_init`、`io_uring_get_sqe`、`io_uring_submit`、`io_uring_wait_cqe`、`io_uring_cqe_seen` |
 | 看连接状态 | `ss -tan`、`ss -tan state time-wait`、`ss -ltn` |
+| 看临时端口范围 | `sysctl net.ipv4.ip_local_port_range`、`net.ipv4.ip_local_reserved_ports` |
+| 取本地/对端端口 | `getsockname(fd, &addr, &len)`、`getpeername(fd, &addr, &len)` |
 | 看 socket 缓冲 | `ss -tmn`（`skmem` 一行） |
 | 跟踪网络系统调用 | `strace -f -e trace=network ./prog` |
 | 抓包 | `tcpdump -i lo -nn port 8080` |

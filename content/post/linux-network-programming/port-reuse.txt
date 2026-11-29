@@ -1,0 +1,13 @@
+[no option]
+  first bind             ok
+  first listen           ok
+  second bind            Address already in use
+[SO_REUSEADDR]
+  first bind             ok
+  first listen           ok
+  second bind            Address already in use
+[SO_REUSEPORT]
+  first bind             ok
+  first listen           ok
+  second bind            ok
+  second listen          ok

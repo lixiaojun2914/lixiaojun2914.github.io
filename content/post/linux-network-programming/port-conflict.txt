@@ -1,0 +1,4 @@
+bind 127.0.0.1:8080      ok
+listen                   ok
+bind 0.0.0.0:8080        Address already in use
+bind 127.0.0.2:8080      ok
