@@ -17,7 +17,7 @@ tags:
 
 范围是应用层写 eBPF 程序会碰到的东西：`bpf()` 系统调用、程序的四类对象、校验器、JIT、map 类型、helper、开发工具链，最后落在四个挂载点上。内核内部怎样执行校验、JIT 怎样分配可执行内存，只在影响写法时提一句。
 
-实验环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU，clang 21.1.8、bpftool v7.7.0（libbpf v1.7）。实验一律在 netns 和 veth 里做，不碰 SSH 用的物理网卡。环境用网络栈系列那篇的 `lab.sh` 搭，2.4 给出下载和建网命令；各节用到的 BPF 程序、实验脚本和输出在同目录。
+实验环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU，clang 21.1.8、bpftool v7.7.0（libbpf v1.7）。实验一律在 netns 和 veth 里做，不碰 SSH 用的物理网卡。环境用网络栈系列那篇的 `lab.sh` 搭，2.4 给出下载和建网命令；这些命令都要 root 权限，文中统一加了 `sudo`。各节用到的 BPF 程序、实验脚本和输出在同目录。
 
 ## 一、从 BPF 到 eBPF
 
@@ -227,17 +227,19 @@ sudo bash lab.sh direct
 clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
       -Wno-missing-declarations -c xdp_ping.bpf.c -o xdp_ping.bpf.o
 
-bpftool prog load xdp_ping.bpf.o /sys/fs/bpf/xdp_ping type xdp
-ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp
+# 上一轮没清干净，pin 路径还在，load 会报 path already exists
+sudo rm -rf /sys/fs/bpf/xdp_ping
+sudo bpftool prog load xdp_ping.bpf.o /sys/fs/bpf/xdp_ping type xdp
+sudo ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp
 
 # 从另一端打三个包，全被丢
-ip netns exec nslab-a ping -c 3 10.77.1.2
+sudo ip netns exec nslab-a ping -c 3 10.77.1.2
 
 # 再看计数
-bpftool map dump name stats
+sudo bpftool map dump name stats
 
-ip netns exec nslab-b ip link set dev b0 xdp off
-rm -rf /sys/fs/bpf/xdp_ping
+sudo ip netns exec nslab-b ip link set dev b0 xdp off
+sudo rm -rf /sys/fs/bpf/xdp_ping
 ```
 
 三个 echo request 一个都没回来（全丢时 `ping` 的退出码是 1，写进脚本要接 `|| true`）：
@@ -372,7 +374,7 @@ xlated 320B  jited 272B
 `xlated` 是校验器重写后的字节码长度（校验器会插入一些指令、改写部分跳转），`jited` 是最终机器码长度。`jited` 不为 0 就说明 JIT 生效。加上 `-j` 还能看反汇编：
 
 ```bash
-bpftool prog dump jited id 694
+sudo bpftool prog dump jited id 694
 ```
 
 有的发行版 bpftool 编译时没带反汇编支持，会报 `No JIT disassembly support`，这时只能靠上面两个字节数判断。
@@ -449,11 +451,11 @@ long bpf_map_delete_elem(void *map, const void *key);
 `bpftool` 是最快的检查手段：
 
 ```bash
-bpftool map list                       # 所有 map 的 id、类型、名字
-bpftool map dump id N                  # 按 id dump
-bpftool map dump name stats            # 按名字 dump，可能命中多个同名 map
-bpftool map lookup id N key 0          # 查单个键
-bpftool map update id N key 0 value 0
+sudo bpftool map list                  # 所有 map 的 id、类型、名字
+sudo bpftool map dump id N             # 按 id dump
+sudo bpftool map dump name stats       # 按名字 dump，可能命中多个同名 map
+sudo bpftool map lookup id N key 0     # 查单个键
+sudo bpftool map update id N key 0 value 0
 ```
 
 `dump name` 会匹配所有同名 map。实验里同时存在两个叫 `stats` 的 map，不是残留，而是同一个 `.o` 被加载了两次（`bpftool prog load` 与 `ip link set ... xdp obj`），每次加载都建一份自己的 map，`dump name stats` 把两个都打出来，只有挂在网卡上那个在计数。要精确定位，先用 `bpftool prog show -f` 看程序的 `map_ids`，再按 id dump。
@@ -548,17 +550,17 @@ clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
 `bpftool` 是内核源码 `tools/bpf/bpftool` 编出来的，几乎所有操作都能做：
 
 ```bash
-bpftool prog list                      # 列出所有程序
-bpftool prog show id N -f              # 详情，含 map_ids
-bpftool prog dump xlated id N          # 校验后的字节码
-bpftool prog dump jited id N           # JIT 后的机器码
-bpftool prog load prog.bpf.o /sys/fs/bpf/prog
-bpftool map list
-bpftool map dump id N
-bpftool net list                       # 网卡上的 XDP/tc 挂载
-bpftool cgroup tree                    # cgroup 上的挂载
-bpftool btf dump file /sys/kernel/btf/vmlinux format c
-bpftool feature probe                  # 内核支持哪些类型和 helper
+sudo bpftool prog list                 # 列出所有程序
+sudo bpftool prog show id N -f         # 详情，含 map_ids
+sudo bpftool prog dump xlated id N     # 校验后的字节码
+sudo bpftool prog dump jited id N      # JIT 后的机器码
+sudo bpftool prog load prog.bpf.o /sys/fs/bpf/prog
+sudo bpftool map list
+sudo bpftool map dump id N
+sudo bpftool net list                  # 网卡上的 XDP/tc 挂载
+sudo bpftool cgroup tree               # cgroup 上的挂载
+sudo bpftool btf dump file /sys/kernel/btf/vmlinux format c
+sudo bpftool feature probe             # 内核支持哪些类型和 helper
 ```
 
 `bpftool prog load` 只加载，不挂载。挂载要用对应挂载点的命令：XDP 用 `ip link set ... xdp obj`，tc 用 `tc filter add ... bpf da`，cgroup 用 `bpftool cgroup attach` 或加载器里的 `bpf_prog_attach`。
@@ -655,10 +657,10 @@ struct xdp_md {
 挂载脚本先试 native，失败再退 generic：
 
 ```bash
-if ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
+if sudo ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
 	echo "native"
 else
-	ip netns exec nslab-b ip link set dev b0 xdpgeneric obj xdp_ping.bpf.o sec xdp
+	sudo ip netns exec nslab-b ip link set dev b0 xdpgeneric obj xdp_ping.bpf.o sec xdp
 	echo "generic"
 fi
 ```
@@ -705,13 +707,13 @@ struct __sk_buff {
 挂载时必须加 `da`（direct-action），否则返回值被解释成 classid，需要再配一个 class 才能生效。
 
 ```bash
-ip netns exec nslab-b tc qdisc add dev b0 clsact
-ip netns exec nslab-b tc filter add dev b0 egress bpf da obj tc_ping.bpf.o sec tc
-ip netns exec nslab-b tc filter show dev b0 egress
+sudo ip netns exec nslab-b tc qdisc add dev b0 clsact
+sudo ip netns exec nslab-b tc filter add dev b0 egress bpf da obj tc_ping.bpf.o sec tc
+sudo ip netns exec nslab-b tc filter show dev b0 egress
 
 # 从 b0 发三个包，全部被丢
-ip netns exec nslab-b ping -c 3 10.77.1.1
-bpftool map dump name tc_stats -p
+sudo ip netns exec nslab-b ping -c 3 10.77.1.1
+sudo bpftool map dump name tc_stats -p
 ```
 
 `tc filter show` 的输出里能看到 `direct-action not_in_hw id 699 name tc_ping ... jited`。`not_in_hw` 说明程序跑在主机 CPU 上，没有卸载到网卡。
@@ -781,7 +783,7 @@ connect failed: [Errno 1] Operation not permitted
 - `ip netns exec` 会 unshare mount namespace 并 remount `/sys`，netns 里看不到 host 的 cgroup2 挂载，写 `cgroup.procs` 会报 `Directory nonexistent`。正确做法是在 host 侧先写 `cgroup.procs`，再 `exec ip netns exec`，靠 fork 继承 cgroup 归属：
 
 ```bash
-sh -c 'echo $$ > /sys/fs/cgroup/ebpf-demo/cgroup.procs; exec ip netns exec nslab-a python3 client.py'
+sudo sh -c 'echo $$ > /sys/fs/cgroup/ebpf-demo/cgroup.procs; exec ip netns exec nslab-a python3 client.py'
 ```
 
 - 服务端 `accept()` 没有超时。连接被拒绝时，服务端永远等不到，脚本里的 `wait` 会挂死。实验脚本给 server 套了 `timeout 5`。
@@ -822,8 +824,8 @@ int sockops_track(struct bpf_sock_ops *skops)
 `skops->op` 的取值里，`4` 是主动建立完成，`5` 是被动建立完成。`bpf_sock_hash_update` 返回 0 表示插入成功。挂载走 cgroup：
 
 ```bash
-bpftool prog load sockops_track.bpf.o /sys/fs/bpf/sockops
-bpftool cgroup attach /sys/fs/cgroup/ebpf-demo sock_ops pinned /sys/fs/bpf/sockops
+sudo bpftool prog load sockops_track.bpf.o /sys/fs/bpf/sockops
+sudo bpftool cgroup attach /sys/fs/cgroup/ebpf-demo sock_ops pinned /sys/fs/bpf/sockops
 ```
 
 `sock_ops` 的返回值语义与 connect4 不同：返回 `1` 表示“程序看过这条连接”，不是“放行/拒绝”的开关。
@@ -914,28 +916,28 @@ int sk_msg_redirect(struct sk_msg_md *msg)
 
 ```bash
 # 导出当前内核的类型定义
-bpftool btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
+sudo bpftool btf dump file /sys/kernel/btf/vmlinux format c > vmlinux.h
 
 # 编译
 clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
       -Wno-missing-declarations -c prog.bpf.c -o prog.bpf.o
 
 # 加载（只加载，不挂载）
-bpftool prog load prog.bpf.o /sys/fs/bpf/prog
-bpftool prog loadall prog.bpf.o /sys/fs/bpf/dir    # 带 map 一起 pin
+sudo bpftool prog load prog.bpf.o /sys/fs/bpf/prog
+sudo bpftool prog loadall prog.bpf.o /sys/fs/bpf/dir  # 带 map 一起 pin
 
 # 查看
-bpftool prog list
-bpftool prog show id N -f
-bpftool prog dump xlated id N
-bpftool prog dump jited id N
-bpftool map list
-bpftool map dump id N
-bpftool map dump name NAME
-bpftool map lookup id N key 0
-bpftool net list
-bpftool cgroup tree
-bpftool feature probe
+sudo bpftool prog list
+sudo bpftool prog show id N -f
+sudo bpftool prog dump xlated id N
+sudo bpftool prog dump jited id N
+sudo bpftool map list
+sudo bpftool map dump id N
+sudo bpftool map dump name NAME
+sudo bpftool map lookup id N key 0
+sudo bpftool net list
+sudo bpftool cgroup tree
+sudo bpftool feature probe
 ```
 
 ### 9.2 挂载与卸载
@@ -946,20 +948,20 @@ sudo bash lab.sh direct
 sudo bash lab.sh clean
 
 # XDP，接口在命名空间里就加前缀
-ip netns exec nslab-b ip link set dev b0 xdp obj prog.bpf.o sec xdp
-ip link set dev eth0 xdp obj prog.bpf.o sec xdp            # native
-ip link set dev eth0 xdpgeneric obj prog.bpf.o sec xdp     # generic
-ip link set dev eth0 xdp off
+sudo ip netns exec nslab-b ip link set dev b0 xdp obj prog.bpf.o sec xdp
+sudo ip link set dev eth0 xdp obj prog.bpf.o sec xdp          # native
+sudo ip link set dev eth0 xdpgeneric obj prog.bpf.o sec xdp   # generic
+sudo ip link set dev eth0 xdp off
 
 # tc
-tc qdisc add dev eth0 clsact
-tc filter add dev eth0 egress bpf da obj prog.bpf.o sec tc
-tc filter del dev eth0 egress
-tc qdisc del dev eth0 clsact
+sudo tc qdisc add dev eth0 clsact
+sudo tc filter add dev eth0 egress bpf da obj prog.bpf.o sec tc
+sudo tc filter del dev eth0 egress
+sudo tc qdisc del dev eth0 clsact
 
 # cgroup
-bpftool cgroup attach /sys/fs/cgroup/DIR connect4 pinned /sys/fs/bpf/prog
-bpftool cgroup detach /sys/fs/cgroup/DIR connect4 pinned /sys/fs/bpf/prog
+sudo bpftool cgroup attach /sys/fs/cgroup/DIR connect4 pinned /sys/fs/bpf/prog
+sudo bpftool cgroup detach /sys/fs/cgroup/DIR connect4 pinned /sys/fs/bpf/prog
 
 # sockmap（verdict 挂到 map，需 C 加载器）
 bpf_prog_attach(prog_fd, map_fd, BPF_SK_SKB_STREAM_VERDICT, 0);
@@ -990,13 +992,13 @@ bpf_prog_attach(prog_fd, map_fd, BPF_SK_SKB_STREAM_VERDICT, 0);
 
 ```bash
 # 程序内的 bpf_printk 输出
-cat /sys/kernel/debug/tracing/trace_pipe        # 需要 root
+sudo cat /sys/kernel/debug/tracing/trace_pipe
 
 # 确认程序被调用
-bpftool prog show id N -f | grep -E 'run_cnt|run_time_ns'
+sudo bpftool prog show id N -f | grep -E 'run_cnt|run_time_ns'
 
 # 完整 verifier 日志
-bpftool prog load prog.bpf.o /sys/fs/bpf/p 2>&1 | head -40
+sudo bpftool prog load prog.bpf.o /sys/fs/bpf/p 2>&1 | head -40
 ```
 
 ## 十、名词解释
