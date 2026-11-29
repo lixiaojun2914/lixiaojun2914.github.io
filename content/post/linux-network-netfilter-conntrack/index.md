@@ -16,11 +16,13 @@ tags:
 
 系列导航：[1](/p/linux-network-stack-map/) · [2](/p/linux-network-socket-transport/) · [3](/p/linux-network-skbuff/) · [4](/p/linux-network-driver-napi/) · [5](/p/linux-network-route-neighbor/) · [6](/p/linux-network-qdisc/) · [7](/p/linux-network-netlink/) · [8](/p/linux-network-namespace/) · [9](/p/linux-network-veth-bridge/) · **10**
 
-第一篇 1.3 那张表只标了五个 hook 的位置，说"过滤插在这里"。这一篇把四张表分别挂在哪几条链上、包实际走了哪几条、连接跟踪什么时候才开始记、条目怎么读、地址怎么改写讲完，最后把本机发送、本机接收、转发三条路径收拢成一张对照表。
+第一篇 1.3 那张表只标了五个 hook 的位置，说"过滤插在这里"。这一篇按五个问题走：包会经过哪几个位置；四张表分别挂在哪几条链上；连接跟踪什么时候才开始记；一条条目怎么读、什么时候消失；地址改写怎么借用这份状态。最后把本机发送、本机接收、转发三条路径收拢成一张对照表。每节开头先说要回答哪个问题。
 
 实验机是 `7.0.0-44`，源码对照上游 `v7.0`。这一篇用到 `iptables`、`conntrack`、`nft` 三个命令，都是同一套内核设施的入口。
 
-## 一、五个 hook 与五条链
+## 一、包会经过哪几个位置
+
+### 1.1 五个 hook 在三条路径上的位置
 
 ![五条 hook 在三条路径上的位置：input 与 forward 在路由判定处分叉，output 与 forward 在 postrouting 汇合后才进邻居](/p/linux-network-netfilter-conntrack/hooks.svg?v=20261129)
 
@@ -34,6 +36,8 @@ tags:
 
 两条出口路径在 `postrouting` 汇合：本机发送从 `output` 下来，转发从 `forward` 下来，都要先过 `postrouting`，再进邻居解析和 qdisc。顺序不能反——SNAT 改的是源地址，邻居解析、校验和都要用改完之后的地址，所以 `nat` 表的 SNAT 只能挂在这里。
 
+### 1.2 表是挂在链上的
+
 五个 hook 对应五条链的名字：`PREROUTING`、`INPUT`、`FORWARD`、`OUTPUT`、`POSTROUTING`。表是规则的容器，不同的表只挂在其中几条链上：
 
 | 表 | 挂在哪几条链 | 主要用途 |
@@ -45,11 +49,9 @@ tags:
 
 同一个 hook 上可以有多个处理者，priority 数值小的先跑。某条链里 accept 不代表后面所有 hook 都免检，drop 才终止这个包的正常交付。一条规则的结果不能当全路径通行证。
 
-## 二、用计数器看包走了哪几条链
+### 1.3 数一遍：三个场景各碰哪几条链
 
-### 2.1 五条链上各放一个
-
-转到路由拓扑，在 mangle 表的五条链上各加一条只带计数的 accept 规则：
+回到实验拓扑，在 mangle 表的五条链上各加一条只带计数的 accept 规则，filter 的三条链也各加一条：
 
 ```bash
 sudo bash lab.sh clean
@@ -120,9 +122,11 @@ sudo ip netns exec nslab-r iptables -t mangle -L -v -n
 - B ping A 是纯转发，但一轮里两个方向各 3 个包，所以三条链都是 6。
 - filter 表没有 `PREROUTING` 和 `POSTROUTING` 两行，不是漏了，是这个表不挂在那两条链上。
 
-### 2.2 四张表不是同一批包
+## 二、有状态 NAT 只在首包上做决定
 
-再换一条 100 KB 的 TCP 连接，四张表各放一条计数规则，nat 表上放一条真转换：
+上一节数的是链，这一节数的是表：同样一条连接，四张表各自数到多少。结论是各表各有位置，不是"四张表都过一遍"。
+
+换一条 100 KB 的 TCP 连接，四张表各放一条计数规则，nat 表上放一条真转换：
 
 ```bash
 sudo ip netns exec nslab-r iptables -t raw -A PREROUTING -j ACCEPT
@@ -170,9 +174,11 @@ sudo ip netns exec nslab-r iptables -t nat -F
 sudo ip netns exec nslab-r iptables -t filter -F
 ```
 
-## 三、在 forward 上明确丢弃
+## 三、一个被丢弃的包，逐跳看它走到哪
 
-### 3.1 规则只放进实验路由器
+计数给的是总数，说明不了顺序。要看清一个包在哪个位置被拦下，得让它自己报出逐跳轨迹。
+
+### 3.1 只丢发往 18082 的 UDP
 
 ```bash
 sudo bash lab.sh clean
@@ -195,6 +201,8 @@ table inet demo {
     }
 }
 ```
+
+`priority -301` 排在 `raw` 表（`priority raw`，-300）之前，nftrace 的标记要在最早的位置打上，后面每过一层才会写下一条轨迹。
 
 装载规则，然后按顺序开三个终端：**终端二**先起 B 的接收端，它会在 `recvfrom` 里一直等；**终端一**开跟踪，`timeout 30` 让它在 30 秒后自己退出；**终端三**再从 A 发两个数据报。
 
@@ -252,11 +260,49 @@ TTL 从 64 变 63，说明它确实经过了转发，不是本机收下。
 sudo ip netns exec nslab-r nft delete table inet demo
 ```
 
-## 四、conntrack 记的是流，不是 socket
+## 四、conntrack 什么时候才开始记
 
-### 4.1 一行条目里有什么
+拓扑还是上一节那台，规则和 nft 表都清干净了。这一节能解释很多"`conntrack -L` 为什么是空的"。
 
-路由器上没有为这条业务建过任何 socket，照样能记一条。一行条目长这样：
+先什么都不装，转发一对 ping：
+
+```bash
+sudo ip netns exec nslab-r conntrack -L
+sudo ip netns exec nslab-a ping -n -c 2 10.77.2.2
+sudo ip netns exec nslab-r conntrack -L
+```
+
+```text
+conntrack v1.4.9 (conntrack-tools): 0 flow entries have been shown.
+```
+
+ping 是通的（`ttl=63`，说明经过了转发），条目数仍然是 0。`conntrack -E` 在这段时间也收不到任何事件。
+
+装一条读 ct 的规则，再跑同样的 ping：
+
+```bash
+sudo ip netns exec nslab-r iptables -t filter -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+sudo ip netns exec nslab-a ping -n -c 2 10.77.2.2
+sudo ip netns exec nslab-r conntrack -L
+```
+
+```text
+icmp 1 29 src=10.77.1.1 dst=10.77.2.2 type=8 code=0 id=8264 src=10.77.2.2 dst=10.77.1.1 type=0 code=0 id=8264 mark=0 use=1
+```
+
+条目出现了，`nf_conntrack_count` 也从 0 变成 1。
+
+差别就在于有没有规则来读它。`-m conntrack`、`ct state`、`snat`/`dnat`/`masquerade` 这些表达式会要求这个命名空间启用连接跟踪；没有任何规则引用时，包照样转发，但没有人需要状态，内核也就不为这个环境维护表。`nf_conntrack` 本身是全局模块，表按网络命名空间各维护一份，没有规则请求，这份表就不会建起来。所以"`conntrack -L` 是空的"往往不是 bug，而是这台机器上还没有规则用到它。
+
+网关和 NAT 设备上几乎一定有这类规则，那里的表总是热的；只做静态转发的环境可能一条都没有。
+
+## 五、一条条目怎么读、怎么变、什么时候消失
+
+这一节看表里的条目本身：一行有哪些字段，一条从建立到消失经过什么，什么时候被删掉。
+
+### 5.1 一行条目里有什么
+
+有规则引用之后，路由器上没为这条业务建过任何 socket，照样能记一条。一行条目长这样：
 
 ```text
 tcp 6 431996 ESTABLISHED src=10.77.1.1 dst=10.77.2.2 sport=42864 dport=18084 src=10.77.2.2 dst=10.77.2.254 sport=18084 dport=42864 [ASSURED] mark=0 use=1
@@ -292,7 +338,9 @@ icmp 1 29 src=10.77.1.1 dst=10.77.2.2 type=8 code=0 id=8264 src=10.77.2.2 dst=10
 
 `type=8` 是 echo request，回复方向的 `type=0` 是 echo reply，同一个 `id` 把两个方向绑在一起。跟踪不区分"有没有 socket"，只看这组元组。
 
-### 4.2 一条连接从建立到消失
+还没看到回复方向的条目带 `[UNREPLIED]`，两个方向都出现后变成 `[ASSURED]`，加在行尾。
+
+### 5.2 一条连接从建立到消失
 
 `conntrack -E` 收的是事件，不是快照。开一个窗口，再让一对 TCP 和一对 UDP 跑一遍：
 
@@ -341,43 +389,7 @@ tcp 6 107 TIME_WAIT src=10.77.1.1 dst=10.77.2.2 sport=36578 dport=18082 src=10.7
 
 TCP 那条在 `TIME_WAIT`，剩 107 秒，会挂到 120 秒到期；UDP 那条剩 17 秒，到 0 就消失，不需要谁手动清。
 
-### 4.3 没有规则要它，就不记
-
-这一节能解释很多"`conntrack -L` 为什么是空的"。
-
-先什么都不装，转发一对 ping：
-
-```bash
-sudo ip netns exec nslab-r conntrack -L
-sudo ip netns exec nslab-a ping -n -c 2 10.77.2.2
-sudo ip netns exec nslab-r conntrack -L
-```
-
-```text
-conntrack v1.4.9 (conntrack-tools): 0 flow entries have been shown.
-```
-
-ping 是通的（`ttl=63`，说明经过了转发），条目数仍然是 0。`conntrack -E` 在这段时间也收不到任何事件。
-
-装一条读 ct 的规则，再跑同样的 ping：
-
-```bash
-sudo ip netns exec nslab-r iptables -t filter -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-sudo ip netns exec nslab-a ping -n -c 2 10.77.2.2
-sudo ip netns exec nslab-r conntrack -L
-```
-
-```text
-icmp 1 29 src=10.77.1.1 dst=10.77.2.2 type=8 code=0 id=8264 src=10.77.2.2 dst=10.77.1.1 type=0 code=0 id=8264 mark=0 use=1
-```
-
-条目出现了，`nf_conntrack_count` 也从 0 变成 1。
-
-差别就在于有没有规则来读它。`-m conntrack`、`ct state`、`snat`/`dnat`/`masquerade` 这些表达式会要求这个命名空间启用连接跟踪；没有任何规则引用时，包照样转发，但没有人需要状态，内核也就不为这个环境维护表。`nf_conntrack` 本身是全局模块，表按网络命名空间各维护一份，没有规则请求，这份表就不会建起来。所以"`conntrack -L` 是空的"往往不是 bug，而是这台机器上还没有规则用到它。
-
-网关和 NAT 设备上几乎一定有这类规则，那里的表总是热的；只做静态转发的环境可能一条都没有。
-
-### 4.4 条目也会老、也会塞满
+### 5.3 条目也会老、也会塞满
 
 每条条目按自己的超时倒计时，到期就删。几个常用的值：
 
@@ -423,7 +435,7 @@ cpu=1 found=0 invalid=0 insert=0 insert_failed=0 drop=0 early_drop=0 error=0 sea
 
 `early_drop` 涨说明开始提前淘汰，`drop` 涨说明已经真的丢包。`[ASSURED]` 的条目不在提前淘汰的候选里，这就是这个标记的实际作用。
 
-### 4.5 它和 socket 是两回事
+### 5.4 它和 socket 是两回事
 
 | 对象 | 管什么 | 怎么看 |
 | --- | --- | --- |
@@ -435,11 +447,13 @@ cpu=1 found=0 invalid=0 insert=0 insert_failed=0 drop=0 early_drop=0 error=0 sea
 
 元组查找和状态组织见 [nf_conntrack_core.c](https://github.com/torvalds/linux/blob/v7.0/net/netfilter/nf_conntrack_core.c)。规则系统会读跟踪结果来匹配，但它们是两个对象。
 
-## 五、SNAT 让两侧看到不同的源地址
+## 六、NAT 借用这份状态
 
-### 5.1 只转 A 到 B 的流量
+第四节那条规则只读状态、不改地址。这一节让规则改地址：转换在首包上定下来，后续包照着状态改，回复方向再还原。
 
-先收掉 4.3 那条 state 规则，再建转换：
+### 6.1 只转 A 到 B 的流量
+
+先收掉第四节那条 state 规则，再建转换：
 
 ```bash
 sudo ip netns exec nslab-r iptables -t filter -F
@@ -482,7 +496,7 @@ ESTAB 120560 0      10.77.2.2:18084     10.77.2.254:42864
 
 B 看到的对端是 `10.77.2.254:42864`，不是 A 的 `10.77.1.1`。临时端口和剩余超时每次都不一样。两条命令的原始输出见[conntrack 条目](/p/linux-network-netfilter-conntrack/conntrack.txt)和[B 上的 ss](/p/linux-network-netfilter-conntrack/nat-peer.txt)。
 
-### 5.2 两组元组
+### 6.2 两组元组
 
 ![SNAT 前后的正向地址以及回复方向元组](/p/linux-network-netfilter-conntrack/nat.svg)
 
@@ -494,13 +508,13 @@ B 看到的对端是 `10.77.2.254:42864`，不是 A 的 `10.77.1.1`。临时端�
 
 表里的 `42864` 是这一轮 A 用的临时端口，每次重跑都不一样；换成新的一轮，三行的端口要一起变。
 
-条目里这两组地址是原始方向和回复方向，不是两条连接，也不是一个包里出现过的所有地址。有状态 NAT 在首包上建立关联，后续包复用状态并改写，回复方向按同一份状态还原。这正好接上 2.2 那个"nat 只数到 1 个包"的现象：地址转换的决策在首包做完，剩下的包只是照着状态改。
+条目里这两组地址是原始方向和回复方向，不是两条连接，也不是一个包里出现过的所有地址。有状态 NAT 在首包上建立关联，后续包复用状态并改写，回复方向按同一份状态还原。这正好接上第二节那个"nat 只数到 1 个包"的现象：地址转换的决策在首包做完，剩下的包只是照着状态改。
 
 所以 NAT 是"规则选谁、状态记什么、改写在哪做"三件事的配合，不能简化成"conntrack 自己决定过滤并执行 NAT"。源码见 [nf_nat_core.c](https://github.com/torvalds/linux/blob/v7.0/net/netfilter/nf_nat_core.c)。
 
 这个拓扑本来就有完整回程路由，不配 NAT 也能通。NAT 在这里只是让地址可见性变化，不是互通的必要条件。跟踪状态要占资源、有超时，地址转换也不等于身份认证或安全边界。
 
-## 六、回到三条路径
+## 七、三条路径收拢
 
 | 场景 | 主线 | 能看的证据 |
 | --- | --- | --- |
@@ -508,7 +522,7 @@ B 看到的对端是 `10.77.2.254:42864`，不是 A 的 `10.77.1.1`。临时端�
 | 本机接收 | 设备与 NAPI → prerouting 与路由判断 → input → TCP/UDP 查找 → socket 队列与唤醒 | 驱动与 NAPI 计数、抓包、nft、ss |
 | 转发 | 接收入口 → prerouting → 路由与转发检查 → forward → postrouting → 邻居与设备输出 | 两侧抓包、路由与邻居、nft、设备统计 |
 
-对着第二节那张矩阵看：转发落在 `PREROUTING/FORWARD/POSTROUTING`，本机发送落在 `OUTPUT/POSTROUTING`，本机接收落在 `PREROUTING/INPUT`。三个场景合起来正好铺满五条链，没有第六条。
+三行的证据分别来自 1.3 的计数矩阵、第五节的条目和第六节的 `ss`。三条路径合起来正好铺满五条链，没有第六条。
 
 这张表对应职责，不承诺每条路径都按同一串函数执行。Netfilter 改了路由相关字段还可能触发重新判定，bridge 和隧道也各有边界。
 
@@ -521,7 +535,7 @@ sudo ip netns exec nslab-r nft delete table ip natdemo
 sudo bash lab.sh clean
 ```
 
-## 七、命令与接口速查
+## 八、命令与接口速查
 
 | 命令 / 表达式 | 用途 |
 | --- | --- |
@@ -541,7 +555,7 @@ sudo bash lab.sh clean
 | `snat to ADDR` | 为匹配的连接建立源地址转换 |
 | `nft delete table FAMILY NAME` | 只删指定的实验表 |
 
-## 八、名词解释
+## 九、名词解释
 
 | 名词 | 含义 |
 | --- | --- |
