@@ -1,5 +1,4 @@
-[sudo] password for lxj: == 编译完成
-ns1=10.0.0.1  ns2=10.0.0.2
+== 编译完成
 == 未挂载时直连
 direct connect ok
 server accepted

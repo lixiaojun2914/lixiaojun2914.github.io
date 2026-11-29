@@ -17,7 +17,7 @@ tags:
 
 范围是应用层写 eBPF 程序会碰到的东西：`bpf()` 系统调用、程序的四类对象、校验器、JIT、map 类型、helper、开发工具链，最后落在四个挂载点上。内核内部怎样执行校验、JIT 怎样分配可执行内存，只在影响写法时提一句。
 
-实验环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU，clang 21.1.8、bpftool v7.7.0（libbpf v1.7）。实验一律在 netns 和 veth 里做，不碰 SSH 用的物理网卡。各节用到的程序、脚本和输出都在同目录。
+实验环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU，clang 21.1.8、bpftool v7.7.0（libbpf v1.7）。实验一律在 netns 和 veth 里做，不碰 SSH 用的物理网卡。环境用网络栈系列那篇的 `lab.sh` 搭，2.4 给出下载和建网命令；各节用到的 BPF 程序、实验脚本和输出在同目录。
 
 ## 一、从 BPF 到 eBPF
 
@@ -206,26 +206,20 @@ int xdp_ping(struct xdp_md *ctx)
 char _license[] SEC("license") = "GPL";
 ```
 
-**先把链路建起来。** 后面几个挂载点都往 `ns2` 的 `veth2` 上挂，这套环境只建一次：
+**先把链路建起来。** 后面的挂载点都往 `nslab-b` 的 `b0` 上挂。这套环境不另写，直接用网络栈系列那篇的 `lab.sh`：
 
 ```bash
-ip netns add ns1
-ip netns add ns2
-ip link add veth1 type veth peer name veth2
-ip link set veth1 netns ns1
-ip link set veth2 netns ns2
-ip netns exec ns1 ip addr add 10.0.0.1/24 dev veth1
-ip netns exec ns2 ip addr add 10.0.0.2/24 dev veth2
-ip netns exec ns1 ip link set veth1 up
-ip netns exec ns2 ip link set veth2 up
-ip netns exec ns1 ip link set lo up
-ip netns exec ns2 ip link set lo up
+wget https://lixiaojun2914.github.io/p/linux-network-stack-map/lab.sh
+sudo bash lab.sh direct
 ```
 
-有两件事会让命令直接卡住，都不是程序的问题：
+`direct` 模式建一对 veth 直连：`nslab-a` 的 `a0` 是 `10.77.1.1`，`nslab-b` 的 `b0` 是 `10.77.1.2`，两端 lo 都已 up。用完 `sudo bash lab.sh clean` 拆掉。
 
-- `veth2` 建在 `ns2` 里，host 的命名空间看不到它。在 host 上敲 `ip link set dev veth2 xdp ...` 会返回 `Cannot find device "veth2"`。要么先 `ip netns exec ns2 bash` 进到 `ns2` 里再敲，要么给每条命令加 `ip netns exec ns2` 前缀；本文用前缀，可以直接复制。
-- netns 不落盘，重启就没了，命名空间里的 veth 跟着一起消失。重跑上面这几行即可（同目录的 `setup-netns.sh` 就是这段，可重复执行）。
+三件事先说在前面：
+
+- 接口在命名空间里，host 看不见。在 host 上敲 `ip link set dev b0 xdp ...` 会返回 `Cannot find device "b0"`，得加前缀写成 `ip netns exec nslab-b ip link set dev b0 ...`。本文的命令都带前缀，可以直接复制。
+- netns 不落盘，重启就没了，里面的 veth 跟着消失。重跑 `sudo bash lab.sh direct` 就行。
+- 脚本拒绝在已有 `nslab-*` 上重建，上一轮没拆会报 `nslab namespace exists` 并退出。这时先 `sudo bash lab.sh clean`。
 
 接下来编译、加载、挂载、读 map、卸载：
 
@@ -234,29 +228,29 @@ clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
       -Wno-missing-declarations -c xdp_ping.bpf.c -o xdp_ping.bpf.o
 
 bpftool prog load xdp_ping.bpf.o /sys/fs/bpf/xdp_ping type xdp
-ip netns exec ns2 ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp
+ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp
 bpftool map dump name stats
-ip netns exec ns2 ip link set dev veth2 xdp off
-rm -f /sys/fs/bpf/xdp_ping
+ip netns exec nslab-b ip link set dev b0 xdp off
+rm -rf /sys/fs/bpf/xdp_ping
 ```
 
-从 `ns1` 打 `ns2`，`ip netns exec ns1 ping -c 3 10.0.0.2` 三个包全部丢失：
+从 `nslab-a` 打 `nslab-b`，`ip netns exec nslab-a ping -c 3 10.77.1.2` 三个包全部丢失：
 
 ```
 3 packets transmitted, 0 received, 100% packet loss
 ```
 
-`bpftool map dump name stats` 应当只打出一个 map，`key 0` 计数 3。如果之前跑过别的实验，会打出两个同名的：一个是残留的（计数 0），一个是本次挂载的（计数 3）。按名字 dump 命中多个 map 的情况在 5.4 节展开。
+`bpftool map dump name stats` 会打出两个同名 map，因为上面加载了两次：`bpftool prog load` 一次，被 pin 在 `/sys/fs/bpf/xdp_ping`，计数 0；`ip link set ... xdp obj` 又从同一个 `.o` 加载了一次，挂在 `b0` 上，计数 3。两个实例各有自己的 map，名字相同。按名字 dump 命中多个 map 的情况在 5.4 节展开。
 
 `bpftool prog show` 能看到程序已经 JIT：
 
 ```
-449: xdp  name xdp_ping  tag 9f3c...  gpl
+694: xdp  name xdp_ping  tag 9f3c...  gpl
 	loaded_at ...  uid 0
-	xlated 288B  jited 176B  memlock 4096B  map_ids 12
+	xlated 320B  jited 272B  memlock 4096B  map_ids 329
 ```
 
-到这里四类对象都出现了：prog（449）、map（12）、挂载关系（`ip link set ... xdp` 创建的 link）、类型信息（vmlinux.h 来自 BTF）。
+到这里四类对象都出现了：prog（694）、map（329）、挂载关系（`ip link set ... xdp` 创建的 link）、类型信息（vmlinux.h 来自 BTF）。
 
 ## 三、加载器与校验器
 
@@ -366,13 +360,13 @@ cat /proc/sys/net/core/bpf_jit_harden    # 0/1/2，对非特权程序做常量�
 `bpftool prog show` 的 `xlated` 和 `jited` 两个字段就是证据：
 
 ```
-xlated 288B  jited 176B
+xlated 320B  jited 272B
 ```
 
 `xlated` 是校验器重写后的字节码长度（校验器会插入一些指令、改写部分跳转），`jited` 是最终机器码长度。`jited` 不为 0 就说明 JIT 生效。加上 `-j` 还能看反汇编：
 
 ```bash
-bpftool prog dump jited id 449
+bpftool prog dump jited id 694
 ```
 
 有的发行版 bpftool 编译时没带反汇编支持，会报 `No JIT disassembly support`，这时只能靠上面两个字节数判断。
@@ -450,13 +444,13 @@ long bpf_map_delete_elem(void *map, const void *key);
 
 ```bash
 bpftool map list                       # 所有 map 的 id、类型、名字
-bpftool map dump id 12                 # 按 id dump
+bpftool map dump id N                  # 按 id dump
 bpftool map dump name stats            # 按名字 dump，可能命中多个同名 map
-bpftool map lookup id 12 key 0         # 查单个键
-bpftool map update id 12 key 0 value 0
+bpftool map lookup id N key 0          # 查单个键
+bpftool map update id N key 0 value 0
 ```
 
-`dump name` 会匹配所有同名 map。实验里曾经同时存在两个叫 `stats` 的 map（一个来自上一轮没卸载的程序），`dump name stats` 把两个都打出来，其中一个全是 0。要精确定位，先用 `bpftool prog show -f` 看程序的 `map_ids`，再按 id dump。
+`dump name` 会匹配所有同名 map。实验里同时存在两个叫 `stats` 的 map，不是残留，而是同一个 `.o` 被加载了两次（`bpftool prog load` 与 `ip link set ... xdp obj`），每次加载都建一份自己的 map，`dump name stats` 把两个都打出来，只有挂在网卡上那个在计数。要精确定位，先用 `bpftool prog show -f` 看程序的 `map_ids`，再按 id dump。
 
 ### 5.5 一个记录不到的情况
 
@@ -549,12 +543,12 @@ clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
 
 ```bash
 bpftool prog list                      # 列出所有程序
-bpftool prog show id 449 -f            # 详情，含 map_ids
-bpftool prog dump xlated id 449        # 校验后的字节码
-bpftool prog dump jited id 449         # JIT 后的机器码
+bpftool prog show id N -f              # 详情，含 map_ids
+bpftool prog dump xlated id N          # 校验后的字节码
+bpftool prog dump jited id N           # JIT 后的机器码
 bpftool prog load prog.bpf.o /sys/fs/bpf/prog
 bpftool map list
-bpftool map dump id 12
+bpftool map dump id N
 bpftool net list                       # 网卡上的 XDP/tc 挂载
 bpftool cgroup tree                    # cgroup 上的挂载
 bpftool btf dump file /sys/kernel/btf/vmlinux format c
@@ -655,15 +649,15 @@ struct xdp_md {
 挂载脚本先试 native，失败再退 generic：
 
 ```bash
-if ip netns exec ns2 ip link set dev veth2 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
+if ip netns exec nslab-b ip link set dev b0 xdp obj xdp_ping.bpf.o sec xdp 2>/dev/null; then
 	echo "native"
 else
-	ip netns exec ns2 ip link set dev veth2 xdpgeneric obj xdp_ping.bpf.o sec xdp
+	ip netns exec nslab-b ip link set dev b0 xdpgeneric obj xdp_ping.bpf.o sec xdp
 	echo "generic"
 fi
 ```
 
-`ip netns exec ns2 ip -d link show veth2` 的输出里能看到 `prog/xdp id 449 name xdp_ping ... jited`，`jited` 说明走的是 JIT 后的机器码。
+`ip netns exec nslab-b ip -d link show b0` 的输出里能看到 `prog/xdp id 694 name xdp_ping ... jited`，`jited` 说明走的是 JIT 后的机器码。
 
 **能力边界**：
 
@@ -671,7 +665,7 @@ fi
 - 不能调用任何依赖 `sk_buff` 的 helper，比如 `bpf_skb_load_bytes`、`bpf_skb_store_bytes`。
 - 看不到 socket、进程、conntrack，因为它跑在协议栈之前，这些对象还不存在或还没关联。
 
-**实验**。`xdp_ping.bpf.c` 挂在 `veth2` 的入向，`ns1` ping `ns2`，三个 echo request 全被丢，`stats[0]` 从 0 变 3。这个程序同时演示了两件事：每包路径上的计数要用 map，丢包只用改返回值。
+**实验**。`xdp_ping.bpf.c` 挂在 `b0` 的入向，`nslab-a` ping `nslab-b`，三个 echo request 全被丢，`stats[0]` 从 0 变 3。这个程序同时演示了两件事：每包路径上的计数要用 map，丢包只用改返回值。
 
 ### 8.3 tc
 
@@ -705,12 +699,12 @@ struct __sk_buff {
 挂载时必须加 `da`（direct-action），否则返回值被解释成 classid，需要再配一个 class 才能生效。
 
 ```bash
-ip netns exec ns2 tc qdisc add dev veth2 clsact
-ip netns exec ns2 tc filter add dev veth2 egress bpf da obj tc_ping.bpf.o sec tc
-ip netns exec ns2 tc filter show dev veth2 egress
+ip netns exec nslab-b tc qdisc add dev b0 clsact
+ip netns exec nslab-b tc filter add dev b0 egress bpf da obj tc_ping.bpf.o sec tc
+ip netns exec nslab-b tc filter show dev b0 egress
 ```
 
-`tc filter show` 的输出里能看到 `direct-action not_in_hw id 467 name tc_ping ... jited`。`not_in_hw` 说明程序跑在主机 CPU 上，没有卸载到网卡。
+`tc filter show` 的输出里能看到 `direct-action not_in_hw id 699 name tc_ping ... jited`。`not_in_hw` 说明程序跑在主机 CPU 上，没有卸载到网卡。
 
 **与 XDP 的差别**：
 
@@ -719,7 +713,7 @@ ip netns exec ns2 tc filter show dev veth2 egress
 - 能重定向到另一台设备（`bpf_redirect(ifindex, 0)`），XDP 也能但限制更多。
 - 代价高。每包一次 `sk_buff` 分配，还有 qdisc 锁。
 
-**实验**。`tc_ping.bpf.c` 挂在 `veth2` 的 egress，统计并丢弃 ICMP echo request。`ns2` ping `ns1` 的结果是 100% 丢包，`stats[0]` 是 4——比 XDP 那次多一个，因为 egress 方向还经过了一次 ICMP 差错报文或重传。丢包时本机 `ping` 会打印：
+**实验**。`tc_ping.bpf.c` 挂在 `b0` 的 egress，统计并丢弃 ICMP echo request。`nslab-b` ping `nslab-a` 的结果是 100% 丢包，`stats[0]` 是 4——比 XDP 那次多一个，因为 egress 方向还经过了一次 ICMP 差错报文或重传。丢包时本机 `ping` 会打印：
 
 ```
 ping: sendmsg: No buffer space available
@@ -766,7 +760,7 @@ int connect4_block(struct bpf_sock_addr *ctx)
 }
 ```
 
-`user_port` 是主机字节序，所以要拿 `bpf_htons(8080)` 比。未挂载时 `ns1` 直连 `10.0.0.2:8080` 成功，服务端打印 `server accepted`；挂到 `/sys/fs/cgroup/ebpf-demo` 后，同一个 cgroup 内的进程再连：
+`user_port` 是主机字节序，所以要拿 `bpf_htons(8080)` 比。未挂载时 `nslab-a` 直连 `10.77.1.2:8080` 成功，服务端打印 `server accepted`；挂到 `/sys/fs/cgroup/ebpf-demo` 后，同一个 cgroup 内的进程再连：
 
 ```
 connect failed: [Errno 1] Operation not permitted
@@ -777,7 +771,7 @@ connect failed: [Errno 1] Operation not permitted
 - `ip netns exec` 会 unshare mount namespace 并 remount `/sys`，netns 里看不到 host 的 cgroup2 挂载，写 `cgroup.procs` 会报 `Directory nonexistent`。正确做法是在 host 侧先写 `cgroup.procs`，再 `exec ip netns exec`，靠 fork 继承 cgroup 归属：
 
 ```bash
-sh -c 'echo $$ > /sys/fs/cgroup/ebpf-demo/cgroup.procs; exec ip netns exec ns1 python3 client.py'
+sh -c 'echo $$ > /sys/fs/cgroup/ebpf-demo/cgroup.procs; exec ip netns exec nslab-a python3 client.py'
 ```
 
 - 服务端 `accept()` 没有超时。连接被拒绝时，服务端永远等不到，脚本里的 `wait` 会挂死。实验脚本给 server 套了 `timeout 5`。
@@ -937,7 +931,12 @@ bpftool feature probe
 ### 9.2 挂载与卸载
 
 ```bash
-# XDP
+# 环境（见 2.4）：一对 veth 直连，接口在命名空间里
+sudo bash lab.sh direct
+sudo bash lab.sh clean
+
+# XDP，接口在命名空间里就加前缀
+ip netns exec nslab-b ip link set dev b0 xdp obj prog.bpf.o sec xdp
 ip link set dev eth0 xdp obj prog.bpf.o sec xdp            # native
 ip link set dev eth0 xdpgeneric obj prog.bpf.o sec xdp     # generic
 ip link set dev eth0 xdp off
