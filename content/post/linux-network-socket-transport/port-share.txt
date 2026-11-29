@@ -1,0 +1,36 @@
+# 终端一，服务端：监听 18085，收下两条连接后保持 25 秒
+python3 -c '
+import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 18085))
+s.listen(8)
+for _ in range(2):
+    c, a = s.accept()
+    print("accept from %s:%d" % a, flush=True)
+time.sleep(25)
+'
+
+# 终端二，客户端：连两条，保持 20 秒
+python3 -c '
+import socket, time
+a = socket.create_connection(("127.0.0.1", 18085))
+b = socket.create_connection(("127.0.0.1", 18085))
+print("client local ports %d %d" % (a.getsockname()[1], b.getsockname()[1]), flush=True)
+time.sleep(20)
+'
+
+# 终端三
+$ ss -tan '( sport = :18085 )'
+State  Recv-Q Send-Q Local Address:Port   Peer Address:Port
+LISTEN 0      8          127.0.0.1:18085  0.0.0.0:*
+ESTAB  0      0          127.0.0.1:18085  127.0.0.1:43498
+ESTAB  0      0          127.0.0.1:18085  127.0.0.1:43502
+
+# 服务端输出
+listening 127.0.0.1:18085
+accept from 127.0.0.1:43498
+accept from 127.0.0.1:43502
+
+# 客户端输出
+client local ports 43498 43502

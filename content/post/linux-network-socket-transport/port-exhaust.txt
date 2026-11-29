@@ -1,3 +1,0 @@
-range=40000	40009
-connect #11 failed: Cannot assign requested address
-established = 10
