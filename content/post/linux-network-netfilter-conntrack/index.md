@@ -47,11 +47,26 @@ tags:
 | nat | PREROUTING、INPUT、OUTPUT、POSTROUTING | 改地址，只对连接的首包起作用 |
 | filter | INPUT、FORWARD、OUTPUT | 放行或丢弃 |
 
-同一个 hook 上可以有多个处理者，priority 数值小的先跑。某条链里 accept 不代表后面所有 hook 都免检，drop 才终止这个包的正常交付。一条规则的结果不能当全路径通行证。
+同一个 hook 上可以挂好几张表，不是"选一张用"，而是按注册的 priority 依次跑。以 `PREROUTING` 为例：
+
+| priority | 谁 | 在这一段干什么 |
+| --- | --- | --- |
+| -300 | raw | 在连接跟踪之前，决定这个包要不要被跟踪 |
+| -200 | conntrack | 建条目或查条目，不是表，是处理者 |
+| -150 | mangle | 跟踪已就绪，改 TTL、mark 等字段，每个包都跑 |
+| -100 | nat（DNAT） | 拿跟踪条目做地址映射，只对连接的首包生效 |
+
+filter 的 priority 是 0，但它不挂在 `PREROUTING` 上，所以这张表里没有它；它出现在 `INPUT`、`FORWARD`、`OUTPUT` 三条链的 0 号位置。nat 在 `POSTROUTING` 上的位置是 100（`priority srcnat`），排在 filter 之后——出口方向改源地址，本来也不需要和过滤抢顺序。
+
+所以 raw、mangle、nat 不是三选一，而是同一条链上依次经过的三段：raw 在跟踪之前，能决定"这个包不跟踪"；mangle 在跟踪之后、逐包执行，改 TTL 和 mark；nat 在 mangle 之后，靠跟踪条目做转换，只有首包进来。
+
+这些数值就是 `nf_ip_hook_priorities` 里的常量。`nft list ruleset` 把每条链的 priority 写成 `priority raw`、`priority dstnat`、`priority filter` 这样的符号，按数值排就是同一条 hook 上的实际顺序。
+
+某条链里 accept 不代表后面所有 hook 都免检，drop 才终止这个包的正常交付。一条规则的结果不能当全路径通行证。
 
 ### 1.3 数一遍：三个场景各碰哪几条链
 
-回到实验拓扑，在 mangle 表的五条链上各加一条只带计数的 accept 规则，filter 的三条链也各加一条：
+回到实验拓扑，在 mangle 表的五条链上各加一条只带计数的 accept 规则，filter 的三条链也各加一条。`mangle` 是唯一在五条链上都有位置的表，拿它当路径探针；加 `filter` 是为了对照——它只有三条链，另外两条上根本没有这条链：
 
 ```bash
 sudo bash lab.sh clean
@@ -544,6 +559,7 @@ sudo bash lab.sh clean
 | `iptables -t 表 -Z` | 清零计数器，便于一轮一读 |
 | `iptables -t 表 -F` | 清空某张表的规则 |
 | `nft list tables` / `nft list table ip filter` | 看 iptables 建出来的 nft 表 |
+| `nft list ruleset` | 看每条链的 `priority`，按数值排就是 hook 上的执行顺序 |
 | `meta nftrace set 1` + `nft monitor trace` | 圈定流量并接收规则轨迹 |
 | `counter` | 累计匹配的包数与字节数 |
 | `conntrack -L` | 列出现有跟踪条目 |
@@ -563,6 +579,7 @@ sudo bash lab.sh clean
 | 表（table） | 规则的容器，按用途分 raw、mangle、nat、filter |
 | 链（chain） | 挂在某个 hook 上的一组规则，内置五条 |
 | verdict | 对当前包作出的继续、接受、丢弃等判定 |
+| priority | hook 上处理者的排序值，小的先跑；表的内建链用的是 `nf_ip_hook_priorities` 里的常量 |
 | 元组 | 用协议、地址、端口识别一个方向流量的组合 |
 | `NEW` | 只看到一个方向、还没被确认的新流 |
 | `ESTABLISHED` | 两个方向都出现过，连接已经成立 |
