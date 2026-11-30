@@ -2,7 +2,7 @@
 title: "Linux 网络编程：socket 接口、枚举与四种多路复用"
 slug: linux-network-programming
 date: "2026-11-28T19:50:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-30"
 draft: false
 description: "socket 一族的参数、枚举和返回值怎么用对，select、poll、epoll、io_uring 各写一遍，最后按接口形状比较。"
 categories:
@@ -167,7 +167,7 @@ int listen(int sockfd, int backlog);
 
 所以 `listen(fd, 8)` 的意思是"最多允许 8 个连接排队等我 accept"，第 9 个客户端的握手会被丢弃或延迟。程序里用 8 是为了让 8 个客户端刚好排下。
 
-`backlog` 传 0 或负数不会报错，内核会当成 1 或默认值。要放大就同时调 `somaxconn`。
+`backlog` 传 0 或负数不会报错，Linux v7.0 的通用入口保留 0，负数在无符号比较后被截到 `somaxconn`。应用应显式给出所需的正值。要放大就同时调 `somaxconn`。
 
 ### 2.3 accept 与 accept4
 
@@ -387,15 +387,20 @@ recv(fd, buf, sizeof(buf), 0);
 
 ### 5.3 长度前缀的写法
 
+先看阻塞 TCP socket。一帧由 4 字节网络序长度和相应字节数的负载组成。
+
 ```c
 /* 发送：先发长度，再发内容 */
+if (len > UINT32_MAX)
+        return -1;
 uint32_t be = htonl((uint32_t)len);
 
-send_all(fd, (char *)&be, 4);
-send_all(fd, payload, len);
+if (send_all(fd, (const char *)&be, sizeof(be)) < 0 ||
+    send_all(fd, payload, len) < 0)
+        return -1;
 ```
 
-接收端要有状态：先凑够 4 字节，再按长度凑够内容。
+接收端先用 `recv_all` 读满 4 字节，再用 `ntohl` 得到负载长度。先检查长度是否超过协议上限或缓冲区容量，通过后再用 `recv_all` 读负载。帧中途遇到 EOF 或错误时，放弃这条未完成的帧。
 
 ```c
 /* 读满 n 字节，返回 0 成功，-1 出错或对端关闭 */
@@ -406,22 +411,17 @@ static int recv_all(int fd, char *buf, size_t n)
         while (off < n) {
                 ssize_t r = recv(fd, buf + off, n - off, 0);
 
-                if (r == 0)
-                        return -1;              /* 对端关闭 */
-                if (r < 0) {
-                        if (errno == EINTR)
-                                continue;
-                        if (errno == EAGAIN || errno == EWOULDBLOCK)
-                                return 1;       /* 还没读够，下次继续 */
+                if (r < 0 && errno == EINTR)
+                        continue;
+                if (r <= 0)
                         return -1;
-                }
                 off += (size_t)r;
         }
         return 0;
 }
 ```
 
-非阻塞 + 多路复用时，这个函数不能简单地"循环到读满"——读不够就返回 1，把已读的部分存进连接自己的缓冲区，等下次就绪再续。否则一个慢客户端就能卡住整个事件循环。
+非阻塞版本把读取阶段、目标长度、缓冲区和已读偏移保存在每条连接的状态里。每次读到正数就推进偏移，遇到 `EAGAIN` 就保留现场并返回事件循环。例如长度头先读到 2 字节，下次从头缓冲区的偏移 2 开始，继续读剩余 2 字节。凑齐头以后校验长度，再切到负载阶段，把该阶段的偏移置零。
 
 ## 六、关闭：close、shutdown、SO_LINGER
 
@@ -717,7 +717,7 @@ epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev);
 
 默认是水平触发（LT）：只要缓冲区里还有数据，每次 `epoll_wait` 都会报。写起来简单，读一次不够下次还会被叫醒。
 
-边缘触发（ET）只在"状态变化"时报一次：从没数据到有数据。所以一次通知必须把数据读空：
+边缘触发（ET）下，只读一部分就返回时，缓冲区里的剩余数据可能不会再触发通知。下面的接收循环在非阻塞 fd 上持续读取，直到 `EAGAIN`、EOF 或错误。示例只回显少量数据，实际服务还需要处理非阻塞发送的短写和 `EAGAIN`，把待发数据留在连接状态里，等可写时继续。
 
 ```c
 static int drain_once(int fd, struct stat_s *st)
@@ -747,7 +747,7 @@ static int drain_once(int fd, struct stat_s *st)
 }
 ```
 
-三个条件缺一不可：`EPOLLET`、fd 非阻塞、循环读到 `EAGAIN`。少任何一个都会挂住——ET 只报一次，读不完的部分再也不会通知。
+这里用 `EPOLLET` 注册边缘触发，用非阻塞 fd 让循环能在暂时无数据时返回 `EAGAIN`。
 
 `./net-lab mux epoll` 与 `mux epoll-et` 跑同一负载（8 个连接各一条消息）：
 
@@ -756,7 +756,7 @@ mode=epoll conns=8 accepted=8 bytes=56 loops=16
 mode=epoll-et conns=8 accepted=8 bytes=56 loops=18
 ```
 
-这个负载下两者差不多：每条消息都是"从空到有"，没有重复通知可省。ET 省的是"一次没读完"时的重复唤醒，代价是必须写对循环。这个道理在[《Linux 网络栈（二）》](/p/linux-network-socket-transport/)第 5.2 节有更细的对照。
+这个负载下两者的等待次数接近。一次就绪后仍有数据积压时，LT 可以继续报告就绪，ET 的读循环要负责把可读数据处理完。这个道理在[《Linux 网络栈（二）》](/p/linux-network-socket-transport/)第 5.2 节有更细的对照。
 
 ### 10.4 四个常见错法
 
@@ -911,7 +911,7 @@ mode=uring conns=8 accepted=8 bytes=56 loops=24
 - **短写**：`send` 只送出请求的一部分，剩下的要再调一次。
 - **半关闭**：只关一个方向，`shutdown(SHUT_WR)` 后仍能读。
 - **水平触发**：只要还有数据就反复通知，`select`、`poll`、`epoll` 默认都是。
-- **边缘触发**：只在状态变化时通知一次，必须一次读空。
+- **边缘触发**：缓冲区已有的数据可能不会重复触发通知，常见做法是用非阻塞 fd 读到 `EAGAIN`。
 - **`TIME_WAIT`**：主动关闭方发完最后一个 ACK 后的状态，持续 2 倍 MSL。
 - **`SO_ERROR`**：异步错误队列的读取入口，读一次清零。
 - **SQE / CQE**：io_uring 的提交队列条目与完成队列条目。

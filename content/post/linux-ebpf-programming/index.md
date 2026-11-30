@@ -2,7 +2,7 @@
 title: "Linux eBPF 编程：从字节码到挂载点的接口"
 slug: linux-ebpf-programming
 date: "2026-11-28T20:30:00+08:00"
-lastmod: "2026-11-29"
+lastmod: "2026-11-30"
 draft: false
 description: "eBPF 的加载、校验、JIT、map 与 helper 怎么用，以及在 XDP、tc、cgroup、sockmap 四个挂载点上怎么写。"
 categories:
@@ -18,6 +18,8 @@ tags:
 范围是应用层写 eBPF 程序会碰到的东西：`bpf()` 系统调用、程序的四类对象、校验器、JIT、map 类型、helper、开发工具链，最后落在四个挂载点上。内核内部怎样执行校验、JIT 怎样分配可执行内存，只在影响写法时提一句。
 
 实验环境是 Ubuntu 26.04、内核 7.0.0-44、aarch64、2 vCPU，clang 21.1.8、bpftool v7.7.0（libbpf v1.7）。实验一律在 netns 和 veth 里做，不碰 SSH 用的物理网卡。环境用网络栈系列那篇的 `lab.sh` 搭，2.4 给出下载和建网命令；这些命令都要 root 权限，文中统一加了 `sudo`。各节用到的 BPF 程序、实验脚本和输出在同目录。
+
+第一次读可以先走 [2.4 的最小实验](#24-一个最小闭环)，接着看 [3.3 的 verifier 日志](#33-读拒绝日志)，最后用 [8.1 的挂载点对照](#81-为什么选这四个) 把它放回网络栈。遇到 map、helper 或 CO-RE，再回到对应章节查。
 
 ## 一、从 BPF 到 eBPF
 
@@ -543,7 +545,7 @@ clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 -I. \
 - `-O2` 必须开。`-O0` 生成的代码往往过不了校验器（栈使用超标、寄存器状态不收敛）。
 - `-Wno-missing-declarations` 只是压掉 `vmlinux.h` 生成时的噪音，不影响正确性。
 
-`vmlinux.h` 从当前内核导出，换内核要重新导，否则字段偏移可能对不上。CO-RE 能缓解这个问题，但不能完全消除（结构体被删字段时无法重定位）。
+`vmlinux.h` 提供编译时用的内核类型声明，可以从开发环境的 BTF 生成。运行带 CO-RE 重定位的对象文件时，libbpf 读取目标内核的 BTF 来调整字段偏移，目标机器无需重新生成头文件或编译。
 
 ### 7.2 bpftool
 
@@ -586,7 +588,7 @@ CO-RE（Compile Once – Run Everywhere）是 libbpf 的一个特性：程序里
 __u32 pid = BPF_CORE_READ(task, pid);
 ```
 
-它展开成 `bpf_probe_read_kernel` 加一段重定位信息。这样同一份 .bpf.o 能在 5.10 到 7.0 的内核上跑，只要字段还在。
+它展开成 `bpf_probe_read_kernel` 加一段重定位信息。同一份对象文件能否跨内核运行，取决于目标 BTF 能否满足重定位，以及目标内核是否支持程序使用的挂载方式、map、helper 和指令等能力。
 
 ### 7.4 调试
 
@@ -602,18 +604,18 @@ __u32 pid = BPF_CORE_READ(task, pid);
 
 ### 8.1 为什么选这四个
 
-eBPF 的程序类型有三十多种，对应的挂载点更多。全讲一遍会变成清单，讲了也记不住。这一章选四个位置，理由是它们串起来正好是内核网络路径的一条线，而且每一站能拿到的数据和能做的事都不一样：
+eBPF 的程序类型有三十多种，对应的挂载点更多。全讲一遍会变成清单，讲了也记不住。这一章选四种挂载场景。应用发起连接、设备收发、socket 收发都能触发 eBPF，比较时先看触发条件，再看程序能访问的数据和返回值影响的行为。
 
 | 位置 | 时机 | 手上是什么 | 能做什么 |
 | --- | --- | --- | --- |
 | XDP | 驱动收包后、协议栈之前 | 裸以太网帧 | 丢、改、转回网卡 |
-| tc | qdisc 层 | `sk_buff` | 丢、改、重定向到别的设备 |
+| tc | 设备 ingress 或 egress 的分类入口 | `sk_buff` | 丢、改、重定向到别的设备 |
 | cgroup/connect4 | `connect()` 进协议栈之前 | socket 地址元数据 | 放行或拒绝，改目标地址 |
 | sockmap | TCP 建立后、收发路径 | socket 与字节流 | 换 socket、丢数据段 |
 
 ![四个挂载点在内核收发路径上的位置](/p/linux-ebpf-programming/hooks.svg)
 
-越靠前，能拦下的东西越多、成本越低，但知道的越少：XDP 只看得到帧，不知道它属于哪个进程、哪个 socket。越靠后，上下文越丰富，但已经进了协议栈，前面花掉的 CPU 收不回来。四个位置刚好把这组权衡摊开。
+以设备收包为例，XDP 可以在进入常规协议栈前按帧处理，tc ingress 可以基于 `sk_buff` 处理。要检查应用请求的目的地址，看 `connect4`。要处理已建立 socket 上的数据，看 sockmap 关联的程序。
 
 选它们还有一个现实理由：这是 Cilium 的主干。XDP 做快速丢弃和 DDoS 防护，tc 做 L3/L4 策略与 NAT，cgroup/connect4 做出站准入和透明代理，sockmap 做同节点 Pod 之间的 socket 层转发。看懂这四个，读 Cilium 的 datapath 不会卡在“这段代码挂在哪”。
 
@@ -790,7 +792,7 @@ sudo sh -c 'echo $$ > /sys/fs/cgroup/ebpf-demo/cgroup.procs; exec ip netns exec 
 
 ### 8.5 sockmap：sock_ops、sk_msg、sk_skb
 
-前面三个位置都在协议栈的“包”这一层。sockmap 换了维度：它管的是 **socket**，数据以字节流为单位在 socket 之间搬。
+sockmap 记录 **socket** 引用。关联的程序可以在 socket 收发路径上处理和重定向数据。
 
 一张 `SOCKMAP`（按下标存）或 `SOCKHASH`（按任意键存，通常用四元组）里放的是 socket 引用。三种程序围着这张 map 工作：
 
