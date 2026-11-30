@@ -2,7 +2,7 @@
 title: "Linux 网络栈（六）：出口排队、qdisc 与延迟控制"
 slug: linux-network-qdisc
 date: "2026-11-22T16:06:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-30"
 draft: false
 description: "同样 5 Mbit 的出口，换个队列策略，ping 从 134 ms 回到 9 ms：等待堆在哪里，怎么把它排掉。"
 categories:
@@ -193,7 +193,7 @@ sudo ip netns exec nslab-a tc -s filter show dev a0
 
 平均和最大值取自 `ping` 最后一行的 `min/avg/max/mdev`（`130.659` 与 `175.255` 这样的原值，表里只保留一位小数），收发数取自同一文件上一行的 `10 packets transmitted, 10 received`；backlog 和 dropped 取自 `tc -s qdisc show dev a0` 里子队列那一段的 `backlog <字节>b <包数>p` 与 `dropped`；写入耗时取自客户端输出的 `write accepted=... in 5904.625 ms`，表里四舍五入到毫秒。
 
-两轮的服务速率相同，写入耗时都在六秒上下，说明吞吐没变，变的只是等待怎么分配。空载那一列是挂 TBF 之前量的，用来标出这段 veth 自己的底噪。
+两轮的 TBF 配置速率相同，客户端接受完 4 MiB 写入分别用了约 5.9 秒和 6.5 秒。延迟与积压的差异可以直接从 ping 和队列快照读出。空载那一列是挂 TBF 之前量的，用来标出这段 veth 自己的底噪。
 
 FIFO 那一列很直白：72 个包排在队列里，每个包都要等前面几十个发完，ping 的往返自然被拉到百毫秒级。dropped 是 0——它没丢，它只是在等。
 

@@ -2,9 +2,9 @@
 title: "Linux 网络栈（一）：一个包的完整路径地图"
 slug: linux-network-stack-map
 date: "2026-11-22T16:01:00+08:00"
-lastmod: "2026-11-29"
+lastmod: "2026-11-30"
 draft: false
-description: "把一次五字节发送切成五块：谁拿着数据、做了什么、交给谁；数据只在内核边界搬两次，其余都在原地动指针。"
+description: "把一次五字节发送切成五块：谁拿着数据、做了什么、交给谁；沿途区分应用字节、IP 包和链路帧。"
 categories:
     - Linux 与网络
 tags:
@@ -41,7 +41,7 @@ wget -q https://lixiaojun2914.github.io/p/linux-network-stack-map/gro3.bt
 wget -q https://lixiaojun2914.github.io/p/linux-network-stack-map/hooks.bt
 wget -q https://lixiaojun2914.github.io/p/linux-network-stack-map/muxdemo.c
 # 新装的 Ubuntu Server 上 bpftrace、tcpdump、nft、iptables、conntrack、nc、gcc 不一定齐
-sudo apt install -y bpftrace tcpdump nftables iptables conntrack-tools netcat-openbsd ethtool strace gcc
+sudo apt install -y bpftrace tcpdump nftables iptables conntrack netcat-openbsd ethtool strace gcc
 # netdemo 用 -O0 -g，bpftrace 挂函数时符号和行号才完整
 gcc -O0 -g -Wall -Wextra netdemo.c -o netdemo
 # muxdemo 要开线程，用 -O2，第二篇 5.2 直接用这个可执行文件
@@ -116,10 +116,10 @@ veth 上能走完 A 到 E 的全部站点，只有 C 末尾的 DMA 与描述符�
 同一个包有三个长度，各有各的用处：
 
 - 应用关心 5，这是它写进去的字节数。
-- IP 层关心 57，这是 IP 头里声明的总长，决定了要交给上层多少字节。
-- 驱动和 `tc` 关心 71，这是链路上实际搬运的字节数，MTU 比对、qdisc 计数都用它。
+- IP 层关心 57，这是 IPv4 头里的总长度，包含 IP 头。本例判断是否超过出口 MTU 用的是这个长度。
+- `tcpdump` 在 veth 接口上看到 71，这是 57 字节的 IP 包加上 14 字节的以太网头。
 
-另有一段开销不进任何一层：线路上每个帧前面还有 8 字节前导码，帧与帧之间留 12 字节间隙。这两段不写进 `skb`，所以 `ip -s link` 的字节数永远对不上物理层速率，算带宽时要自己加上去。
+估算物理以太网的线速开销时，还要计入 4 字节 FCS、8 字节的前导码与帧起始定界符，以及通常按 12 字节时间计算的帧间隙。这里的 veth 抓包长度只有软件帧的 71 字节。
 
 ### 2.3 66 字节头部与 13 倍固定开销
 
@@ -129,15 +129,11 @@ veth 上能走完 A 到 E 的全部站点，只有 C 末尾的 DMA 与描述符�
 
 第二章数清了 71 字节的构成，接着该问：这些字节在整条路上被搬动过几次？
 
-写方向只有一次。`write()` 把 5 个字节从用户缓冲区拷进内核里的 skb，此后队列里排的是 skb，不是数据；skb 在块与块之间转手，转的是指针。加头也不搬数据——各层头写进 skb 开头预留的空间，把指针往前挪，负载原地不动。
+这次用普通 TCP `write()` 和 `read()` 收发，负载跨用户态与内核态复制两次：发送时从用户缓冲区复制到 TCP 管理的缓冲区，接收时从内核复制到应用的读缓冲区。
 
-收方向的那一次是 DMA 做的，CPU 没参与。网卡直接把帧写进内核缓冲区，也就是预先挂在描述符上的 skb 的 data 区；skb 只记录这块内存在哪、有效数据从哪到哪。协议栈逐层摘头同样只挪指针，数据一直待在原处。GRO 合并是把后一段挂成前一个 skb 的 frag，转发则让同一个 skb 继续往下走，必要时只复制 skb 头，数据仍是同一份。
+本次抓包走的是 veth。本端发送把 skb 交给对端接收路径，两端之间没有网卡 DMA。协议栈可以利用预留空间写头，通过移动数据边界摘头，通过共享缓冲区保留不同的数据视图。这些操作通常能避免再复制一份负载。
 
-真正落进用户态只有一次：`read()` 把数据从 skb 拷进用户缓冲区。
-
-所以整条路只搬两次数据——进内核一次、出内核一次，其余全在原地动指针。栈里那些看起来复杂的设计，多半是在守这一条：预留头部空间、用 frags 描述分散的数据、GRO 合并、转发共享。这也是为什么"包很大"和"包很多"是两种不同的性能问题：前者考验搬运带宽，后者考验指针和队列的开销。
-
-例外有两处。小包在驱动里可能被多拷一次：e1000e 为了把已经用掉的小缓冲区还回环，会走 copybreak（默认 256 字节）再拷一份，本例 71 字节正好命中。分片、IPsec 加密这类操作则会重新组织甚至复制数据——它们本来就在改变数据的形态，绕不开。
+换到第四篇的 e1000e 场景，网卡经 DMA 读写内核缓冲区，驱动还可能走 `copybreak` 路径复制小帧。这段 veth 抓包只能说明帧的长度，判断驱动是否走了该分支需要对应的设备路径证据。
 
 ## 四、块 A：应用与 socket（S1–S2）
 
@@ -153,7 +149,7 @@ veth 上能走完 A 到 E 的全部站点，只有 C 末尾的 DMA 与描述符�
 
 这一段会先后经过两个 netfilter hook——`LOCAL_OUT` 在路由已定的包上，`POST_ROUTING` 在即将交给链路层的包上。它们不是"层"，是固定在既有路径上的回调点，没有规则也会被调用，第九节给出证据。
 
-最后一个判断是能不能整块交给下一跳：不超过 MTU 直接放过，超过就分片。开了 GSO 的大包是个例外——它交给网卡去切，不在协议栈里分段，这两种"分段"经常被混为一谈。
+最后一个判断是能不能整块交给下一跳：普通 IPv4 包不超过 MTU 就继续发送，超过时能否分片还取决于 DF 等条件。GSO 大包可以由软件分段，也可以交给支持卸载的设备处理。TCP 分段和 IPv4 分片产生的结果不同，第三篇有抓包对照。
 
 ## 六、块 C：设备与链路（S5–S7）
 
@@ -204,15 +200,15 @@ IP 层拿到包先查路由：目的地址是本机就本地交付，中间过 `
 
 | 块 | 展开在哪篇 |
 | --- | --- |
-| A 的 socket 对象、队列与多路复用 | 第二篇《socket、协议队列与应用交付》 |
-| skb 的组成、共享与释放 | 第三篇《sk_buff 的数据视图、共享与释放》 |
-| C、D 的 DMA、描述符环、NAPI | 第四篇《驱动、中断与 NAPI 接收处理》 |
-| 路由判定与邻居解析 | 第五篇《IP 路由、下一跳与邻居解析》 |
-| qdisc 与 tc | 第六篇《出口排队、qdisc 与延迟控制》 |
-| 配置类命令怎么下发 | 第七篇《Netlink 怎样把配置交给内核》 |
-| 这套拓扑怎么造出来 | 第八篇《网络命名空间的状态与生命周期》 |
-| veth 与 bridge 的内部 | 第九篇《veth、bridge 与二层转发》 |
-| hook、conntrack 与 AppArmor 表项 | 第十篇《Netfilter、连接跟踪与 NAT》 |
+| A 的 socket 对象、队列与多路复用 | [第二篇《socket、协议队列与应用交付》](/p/linux-network-socket-transport/) |
+| skb 的组成、共享与释放 | [第三篇《sk_buff 的数据视图、共享与释放》](/p/linux-network-skbuff/) |
+| C、D 的 DMA、描述符环、NAPI | [第四篇《驱动、中断与 NAPI 接收处理》](/p/linux-network-driver-napi/) |
+| 路由判定与邻居解析 | [第五篇《IP 路由、下一跳与邻居解析》](/p/linux-network-route-neighbor/) |
+| qdisc 与 tc | [第六篇《出口排队、qdisc 与延迟控制》](/p/linux-network-qdisc/) |
+| 配置类命令怎么下发 | [第七篇《Netlink 怎样把配置交给内核》](/p/linux-network-netlink/) |
+| 这套拓扑怎么造出来 | [第八篇《网络命名空间的状态与生命周期》](/p/linux-network-namespace/) |
+| veth 与 bridge 的内部 | [第九篇《veth、bridge 与二层转发》](/p/linux-network-veth-bridge/) |
+| hook、conntrack 与 AppArmor 表项 | [第十篇《Netfilter、四表五链、连接跟踪与 NAT》](/p/linux-network-netfilter-conntrack/) |
 
 ## 十一、附：一次五字节的耗时分布
 

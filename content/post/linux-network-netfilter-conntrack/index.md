@@ -2,7 +2,7 @@
 title: "Linux 网络栈（十）：Netfilter、四表五链、连接跟踪与 NAT"
 slug: linux-network-netfilter-conntrack
 date: "2026-11-22T16:10:00+08:00"
-lastmod: "2026-11-29"
+lastmod: "2026-11-30"
 draft: false
 description: "四张表分别挂在五条链上，包到底走过哪几条；连接跟踪在什么条件下才开始记、条目怎么读、什么时候消失；NAT 又怎么借用这份状态。"
 categories:
@@ -307,9 +307,9 @@ icmp 1 29 src=10.77.1.1 dst=10.77.2.2 type=8 code=0 id=8264 src=10.77.2.2 dst=10
 
 条目出现了，`nf_conntrack_count` 也从 0 变成 1。
 
-差别就在于有没有规则来读它。`-m conntrack`、`ct state`、`snat`/`dnat`/`masquerade` 这些表达式会要求这个命名空间启用连接跟踪；没有任何规则引用时，包照样转发，但没有人需要状态，内核也就不为这个环境维护表。`nf_conntrack` 本身是全局模块，表按网络命名空间各维护一份，没有规则请求，这份表就不会建起来。所以"`conntrack -L` 是空的"往往不是 bug，而是这台机器上还没有规则用到它。
+这次实验给 R 加上 `-m conntrack` 后，IPv4 的跟踪 hook 在这个网络命名空间启用，随后经过的 ICMP 流量才建出条目。状态匹配和有状态 NAT 都可以请求启用连接跟踪。空的 `conntrack -L` 只说明查询时没有列出条目，判断跟踪是否启用还要结合当前的配置和流量。
 
-网关和 NAT 设备上几乎一定有这类规则，那里的表总是热的；只做静态转发的环境可能一条都没有。
+Linux v7.0 用全局的 `nf_conntrack_hash` 存放条目，查找时同时匹配网络命名空间、zone 和元组。跟踪 hook 的启用则按命名空间和协议族管理。前者决定条目怎么存和怎么查，后者决定这一环境里的包何时进入跟踪。源码见 [nf_conntrack_core.c](https://github.com/torvalds/linux/blob/v7.0/net/netfilter/nf_conntrack_core.c) 和 [nf_conntrack_proto.c](https://github.com/torvalds/linux/blob/v7.0/net/netfilter/nf_conntrack_proto.c)。
 
 ## 五、一条条目怎么读、怎么变、什么时候消失
 
@@ -533,9 +533,9 @@ B 看到的对端是 `10.77.2.254:42864`，不是 A 的 `10.77.1.1`。临时端�
 
 | 场景 | 主线 | 能看的证据 |
 | --- | --- | --- |
-| 本机发送 | fd/socket → TCP/UDP → IP 输出与路由 → output/postrouting → 邻居、qdisc、设备 | strace、ss、`ip route get`、nft trace、tc、抓包 |
-| 本机接收 | 设备与 NAPI → prerouting 与路由判断 → input → TCP/UDP 查找 → socket 队列与唤醒 | 驱动与 NAPI 计数、抓包、nft、ss |
-| 转发 | 接收入口 → prerouting → 路由与转发检查 → forward → postrouting → 邻居与设备输出 | 两侧抓包、路由与邻居、nft、设备统计 |
+| 本机发送 | fd/socket → TCP/UDP → IP 输出与路由 → output/postrouting → 邻居、qdisc、设备 | [两端 socket 队列](/p/linux-network-socket-transport/)、[出口积压与 RTT](/p/linux-network-qdisc/)、本篇的 nft trace |
+| 本机接收 | 设备与 NAPI → prerouting 与路由判断 → input → TCP/UDP 查找 → socket 队列与唤醒 | [驱动与 NAPI 计数](/p/linux-network-driver-napi/)、[UDP 无监听丢弃](/p/linux-network-skbuff/)、ss |
+| 转发 | 接收入口 → prerouting → 路由与转发检查 → forward → postrouting → 邻居与设备输出 | [路由与邻居对照](/p/linux-network-route-neighbor/)、本篇的链计数与 nft trace、两侧抓包 |
 
 三行的证据分别来自 1.3 的计数矩阵、第五节的条目和第六节的 `ss`。三条路径合起来正好铺满五条链，没有第六条。
 

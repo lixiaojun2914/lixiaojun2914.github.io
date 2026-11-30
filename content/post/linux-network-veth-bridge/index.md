@@ -2,7 +2,7 @@
 title: "Linux 网络栈（九）：veth、bridge 与二层转发"
 slug: linux-network-veth-bridge
 date: "2026-11-22T16:09:00+08:00"
-lastmod: "2026-11-28"
+lastmod: "2026-11-30"
 draft: false
 description: "一对 veth 把两个环境接起来，bridge 再把三个端口组织成广播域；学习靠源 MAC，转发靠 FDB。"
 categories:
@@ -153,7 +153,7 @@ C 侧看到的是：
 
 一条 ARP 广播，`ff:ff:ff:ff:ff:ff` 是广播地址佐证。整个窗口 `19 packets captured`，剩下的 18 帧是环境噪音：IPv6 的组播侦听报告、邻居请求、路由请求，还有一条 IGMP 报告，都来自刚建好接口的端点，和本实验无关。所以看这段抓包要按协议挑，别指望输出只有一条。
 
-没有看到 ARP 应答，也没有看到后面的 ICMP 单播。原因就在 FDB：A 在 `pa`、B 在 `pb`，应答按单播只发到 `pb`，C 的 `pc` 上自然看不到。广播能看到、单播看不到，这就是学习的直接后果。
+没有看到 ARP 应答，也没有看到后面的 ICMP 单播。原因就在 FDB：A 在 `pa`、B 在 `pb`，ARP 应答从 `pb` 进入，目的 MAC 是 A，bridge 查 FDB 后只从 `pa` 发出，C 的 `pc` 上自然看不到。广播能看到、单播看不到，这就是学习的直接后果。
 
 [完整记录](/p/linux-network-veth-bridge/bridge.txt) 里有两次 ping、FDB 和这段抓包。
 
