@@ -15,29 +15,38 @@ def residual_losses() -> None:
     residual = np.linspace(-4, 4, 401)
     delta = 2
     huber = np.where(abs(residual) <= delta, residual**2 / 2, delta * (abs(residual) - delta / 2))
-    prediction = torch.from_numpy(residual)
+    prediction = torch.from_numpy(residual).requires_grad_()
     expected = F.huber_loss(
         prediction, torch.zeros_like(prediction), reduction="none", delta=delta
     )
-    np.testing.assert_allclose(huber, expected.numpy())
+    huber_gradient = np.clip(residual, -delta, delta)
+    (expected_gradient,) = torch.autograd.grad(expected.sum(), prediction)
+    np.testing.assert_allclose(huber, expected.detach().numpy())
+    np.testing.assert_allclose(huber_gradient, expected_gradient.numpy())
 
-    fig, (loss_ax, grad_ax) = plt.subplots(1, 2, figsize=(8, 3.3), layout="constrained")
+    fig, (loss_ax, grad_ax) = plt.subplots(1, 2, figsize=(8, 3.5), layout="constrained")
     for label, color, style, loss, gradient in (
-        ("Half squared", "#315dba", "-", residual**2 / 2, residual),
+        ("Squared", "#315dba", "--", residual**2, 2 * residual),
         ("Absolute", "#a45022", ":", abs(residual),
          np.where(residual == 0, np.nan, np.sign(residual))),
-        ("Huber", "#117765", "--", huber, np.clip(residual, -delta, delta)),
+        ("Huber", "#117765", "-", huber, huber_gradient),
     ):
-        loss_ax.plot(residual, loss, color=color, linestyle=style)
+        loss_ax.plot(residual, loss, color=color, linestyle=style, label=label)
         grad_ax.plot(residual, gradient, color=color, linestyle=style)
-        loss_ax.annotate(label, (4, loss[-1]), xytext=(5, 0), textcoords="offset points",
-                         color=color, va="center", fontsize=8, fontweight="bold")
+
     for threshold in (-delta, delta):
         grad_ax.axvline(threshold, color="#a0aebe", linewidth=0.9, zorder=0)
-    grad_ax.annotate(r"$-\delta$", (-delta, 2.45), ha="center", color="#435369")
-    grad_ax.annotate(r"$\delta$", (delta, 2.45), ha="center", color="#435369")
-    loss_ax.set(title="Loss", xlabel="Prediction error", xlim=(-4.2, 6.1), ylim=(-0.2, 8.7))
-    grad_ax.set(title="Derivative", xlabel="Prediction error", xlim=(-4.2, 4.2))
+        grad_ax.scatter(threshold, threshold, color="#117765", s=28, zorder=4)
+    for slope in (-1, 1):
+        grad_ax.scatter(0, slope, facecolor="white", edgecolor="#a45022",
+                        linewidth=1.4, s=28, zorder=4)
+    grad_ax.set_yticks([-8, -4, -2, -1, 0, 1, 2, 4, 8])
+    loss_ax.legend(loc="upper center", frameon=False, ncols=3, fontsize=8)
+    loss_ax.set(title="Per-sample loss", ylabel=r"$L(e)$", ylim=(-0.3, 19.3))
+    grad_ax.set(title="Derivative with respect to error", ylabel=r"$dL/de$",
+                ylim=(-8.5, 8.5))
+    for ax in (loss_ax, grad_ax):
+        ax.set(xlabel=r"Prediction error $e$", xlim=(-4.2, 4.2), xticks=[-4, -2, 0, 2, 4])
     fig.savefig(Path(__file__).with_name("residual-losses.svg"), metadata={"Date": None})
     plt.close(fig)
 
