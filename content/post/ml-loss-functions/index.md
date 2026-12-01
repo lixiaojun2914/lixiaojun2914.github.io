@@ -170,17 +170,33 @@ p=\sigma(z)=\frac{1}{1+e^{-z}}.
 
 ### 4.2 多类交叉熵
 
-单标签多分类把候选扩展到 \(K\) 个。给定 logits \(z_1,\ldots,z_K\)，softmax 把它们变成总和为 \(1\) 的概率。记真实类别索引为 \(y\)，用同样的负对数规则：
+设类别集合为 \(\{1,\ldots,K\}\)，每个样本恰有一个真实类别。对固定输入 \(x\)，模型输出 \(K\) 个未归一化得分 \(z_1,\ldots,z_K\)。Softmax 将得分转换为条件类别概率
 
 \[
--\log p_y
-=-\log\frac{\exp(z_y)}{\sum_{j=1}^K\exp(z_j)}
-=\log\sum_{j=1}^K\exp(z_j)-z_y.
+p_k=\Pr_\theta(Y=k\mid X=x)
+=\frac{\exp(z_k)}{\sum_{j=1}^K\exp(z_j)}.
 \]
 
-对全部类别的得分计算 logsumexp，再减去真实类别的得分。训练时可把 logits 和类别索引直接交给交叉熵算子。多个标签可以同时成立的任务，则可以为每个标签分别计算二元交叉熵。 [PyTorch 交叉熵接口](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
+设该样本的真实类别为 \(y\)，其独热目标分布为 \(q_k=\mathbf 1_{\{k=y\}}\)。交叉熵中只有真实类别对应的一项，所以单样本损失为
 
-对上述 logsumexp 表达式求导，可得交叉熵对某一类别得分的导数为 \(\partial L/\partial z_k=p_k-\mathbf 1\{k=y\}\)。其中指示函数 \(\mathbf 1\{k=y\}\) 在 \(k=y\) 时为 \(1\)，否则为 \(0\)。导数比较的是预测概率与目标指示值：对真实类别，低估其概率会产生增大该类别得分的方向；对其余类别，则产生减小得分的方向。
+\[
+L=-\sum_{k=1}^{K}q_k\log p_k
+=-\log p_y
+=\log\!\left(\sum_{j=1}^K\exp(z_j)\right)-z_y.
+\]
+
+括号里的求和遍历全部类别，用于归一化概率。\(z_y\) 是真实类别的得分。批量训练时，先计算每个样本的损失，再对样本取平均。使用 PyTorch 的交叉熵接口时，类别索引从 \(0\) 到 \(K-1\)，输入为未经 softmax 的 logits。多标签任务中，如果多个标签可同时成立，可以对每个标签分别计算二元交叉熵。[PyTorch 交叉熵接口](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
+
+对单样本的第 \(k\) 个 logit 求导。对数求和项的导数为 \(p_k\)，而 \(z_y\) 对 \(z_k\) 的导数为 \(\mathbf 1_{\{k=y\}}\)，因此
+
+\[
+\frac{\partial L}{\partial z_k}
+=p_k-q_k=p_k-\mathbf 1_{\{k=y\}}.
+\]
+
+例如，若 \(\boldsymbol z=(\log 2,\log 3,\log 5)\)，则 \(\boldsymbol p=(0.2,0.3,0.5)\)。真实类别为 \(2\) 时，损失为 \(-\log 0.3\approx1.204\)，对三个 logits 的梯度为 \((0.2,-0.7,0.5)\)。如果直接沿 logits 的负梯度移动，真实类别得分上升，其余得分下降。训练模型时，这些梯度经由 logits 传到共享的模型参数。
+
+若目标为软标签，\(q\) 可以在多个类别上有正概率。此时应使用完整的 \(-\sum_{k:q_k>0}q_k\log p_k\)，固定 \(q\) 时梯度仍为 \(p_k-q_k\)。
 
 ### 4.3 自回归语言模型的词元级交叉熵
 
