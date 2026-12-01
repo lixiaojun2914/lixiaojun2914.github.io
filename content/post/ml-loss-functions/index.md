@@ -59,7 +59,30 @@ d_p(\hat{\boldsymbol y},\boldsymbol y)
 
 指示函数 \(\mathbf 1_{\{r_j\ne0\}}\) 在残差非零时取 \(1\)，否则取 \(0\)。\(\ell_0\) 的计数在向量乘以非零常数后保持不变，因此不满足范数的齐次性。
 
-令 \(S_p(\boldsymbol r)=\sum_j |r_j|^p\)（\(p>0\)），并记 \(M=\max_j |r_j|\)。幂和满足 \(M^p\le S_p(\boldsymbol r)\le dM^p\)。取 \(p\) 次方根后，上下界在 \(p\to\infty\) 时都趋于 \(M\)，所以 \(\ell_p\) 范数趋于 \(\ell_\infty\) 范数。另一个方向使用未开根的幂和 \(S_p\)。当 \(p\to0^+\) 时，每个非零项趋于 \(1\)，零项始终为 \(0\)，因此幂和趋于非零计数。
+固定残差向量 \(\boldsymbol r=(r_1,\ldots,r_d)\)，对 \(p>0\) 定义幂和 \(S_p(\boldsymbol r)=\sum_{j=1}^{d}|r_j|^p\)。下面两个极限分别作用于范数和幂和。
+
+**当 \(p\to\infty\) 时，取范数的极限。** 记最大绝对残差为 \(M=\max_{1\le j\le d}|r_j|\)。幂和中至少有一项等于 \(M^p\)，且每一项都不超过 \(M^p\)，因此 \(M^p\le S_p(\boldsymbol r)\le dM^p\)。对三项取 \(p\) 次方根，得到
+
+\[
+M\le \|\boldsymbol r\|_p=S_p(\boldsymbol r)^{1/p}\le d^{1/p}M
+\qquad (p\ge1).
+\]
+
+维数 \(d\) 固定，故 \(d^{1/p}\to1\)。由夹逼定理，
+
+\[
+\lim_{p\to\infty}\|\boldsymbol r\|_p
+=M=\|\boldsymbol r\|_\infty.
+\]
+
+**当 \(p\to0^+\) 时，取未开根的幂和的极限。** 若 \(r_j\ne0\)，则 \(|r_j|^p\to1\)。若 \(r_j=0\)，则对所有 \(p>0\)，该项都等于 \(0\)。求和项数有限，可以逐项取极限，得到
+
+\[
+\lim_{p\to0^+}S_p(\boldsymbol r)
+=\sum_{j=1}^{d}\lim_{p\to0^+}|r_j|^p
+=\sum_{j=1}^{d}\mathbf 1_{\{r_j\ne0\}}
+=\|\boldsymbol r\|_0.
+\]
 
 四种度量可能给同一组预测排出不同顺序。例如，比较残差 \((4,0)\) 和 \((3,3)\)，度量值越小表示该度量下的误差越小。
 
