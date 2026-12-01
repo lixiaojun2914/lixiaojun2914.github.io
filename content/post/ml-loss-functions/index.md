@@ -52,27 +52,19 @@ L_{\mathrm{MAE}}=\frac1n\sum_{i=1}^{n}|\hat y_i-y_i|.
 
 例如目标为 \((10,12,23)\)，对应预测为 \((10,12,14)\)，三个配对误差依次为 \(0,0,-9\)。MSE 为 \(27\)，MAE 为 \(3\)。
 
-若每个样本有 \(d\) 个输出，\(\hat y_{ij}\) 与 \(y_{ij}\) 分别表示同一样本 \(i\) 的同一个输出坐标 \(j\) 上的预测值与目标值。先逐元素相减，得到 \(n\) 行、\(d\) 列的误差表 \(e_{ij}=\hat y_{ij}-y_{ij}\)。当所有样本和坐标都等权时，对表中的 \(nd\) 个误差取平均：
+这两个损失对第 \(i\) 个预测值的导数为
 
 \[
-L_{\mathrm{MSE}}=\frac{1}{nd}\sum_{i=1}^{n}\sum_{j=1}^{d}e_{ij}^2,
+\frac{\partial L_{\mathrm{MSE}}}{\partial\hat y_i}
+=\frac{2e_i}{n},
 \qquad
-L_{\mathrm{MAE}}=\frac{1}{nd}\sum_{i=1}^{n}\sum_{j=1}^{d}|e_{ij}|.
+\frac{\partial L_{\mathrm{MAE}}}{\partial\hat y_i}
+=\frac{\operatorname{sgn}(e_i)}{n}\quad(e_i\ne0).
 \]
 
-两个求和索引分别遍历样本和输出坐标。单输出时 \(d=1\)，公式就回到上面的标量情形。
+MSE 的导数幅度随误差增大。MAE 在零点两侧的斜率幅度相同，在零点可取零作为次梯度。反向传播时，这些导数经由模型输出传到参数。
 
-由于 \(\partial e_{ij}/\partial\hat y_{ij}=1\)，等权平均时，这两个损失对预测值的导数分别为
-
-\[
-\frac{\partial L_{\mathrm{MSE}}}{\partial\hat y_{ij}}
-=\frac{2e_{ij}}{nd},
-\qquad
-\frac{\partial L_{\mathrm{MAE}}}{\partial\hat y_{ij}}
-=\frac{\operatorname{sgn}(e_{ij})}{nd}\quad(e_{ij}\ne0).
-\]
-
-MSE 的导数幅度随误差增大，因此平方损失会让大误差对更新产生更大影响。MAE 在零点两侧的斜率幅度相同，在零点不可导，其次梯度区间为 \([-1/(nd),1/(nd)]\)，本文示例取 \(0\)。训练时，反向传播用这些导数乘以模型输出对参数的导数，再汇总到各参数。
+若每个样本的目标是向量，仍按样本配对。单样本的平方误差可写成 \(\|\hat{\boldsymbol y}_i-\boldsymbol y_i\|_2^2\)，绝对误差可写成 \(\|\hat{\boldsymbol y}_i-\boldsymbol y_i\|_1\)，然后对样本求平均。
 
 ### 2.2 评价一条直线，再比较拟合结果
 
@@ -112,7 +104,7 @@ e, & |e|\le\delta,\\
 \end{cases}
 \]
 
-训练目标是 \(L_{\mathrm{Huber}}=(nd)^{-1}\sum_{i,j}h_\delta(e_{ij})\)，对预测的导数是 \(h_\delta'(e_{ij})/(nd)\)。例如 \(\delta=2\) 时，误差为 \(1\) 的输出对未平均损失贡献的导数为 \(1\)。误差从 \(3\) 增至 \(9\) 时，该导数都为 \(2\)。模型参数收到的梯度还要乘上输出对参数的导数。[Huber 原论文](https://doi.org/10.1214/aoms/1177703732)
+训练目标是 \(L_{\mathrm{Huber}}=\frac1n\sum_{i=1}^n h_\delta(e_i)\)，对第 \(i\) 个预测值的导数是 \(h_\delta'(e_i)/n\)。例如 \(\delta=2\) 时，误差为 \(1\) 的输出对未平均损失贡献的导数为 \(1\)。误差从 \(3\) 增至 \(9\) 时，该导数都为 \(2\)。模型参数收到的梯度还要乘上输出对参数的导数。[Huber 原论文](https://doi.org/10.1214/aoms/1177703732)
 
 ![半平方误差、绝对误差和 Huber 的逐元素损失及导数](residual-losses.svg)
 
