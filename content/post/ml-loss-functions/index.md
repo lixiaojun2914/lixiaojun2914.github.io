@@ -40,17 +40,29 @@ tags:
 
 ### 2.1 定义与对模型输出的导数
 
-设第 \(i\) 个样本的第 \(j\) 个输出误差为 \(e_{ij}=\hat y_{ij}-y_{ij}\)。**均方误差（Mean Squared Error, MSE）** 对每个误差取平方再求平均。**平均绝对误差（Mean Absolute Error, MAE）** 对每个误差取绝对值再求平均。对 \(n\) 个样本、每个样本 \(d\) 个输出，定义为
+对标量回归，第 \(i\) 个样本有一个目标值 \(y_i\) 和一个预测值 \(\hat y_i=f_\theta(x_i)\)。只将同一样本的预测值与目标值配对，得到预测误差 \(e_i=\hat y_i-y_i\)。
+
+**均方误差（Mean Squared Error, MSE）** 对这些误差取平方再平均。**平均绝对误差（Mean Absolute Error, MAE）** 对这些误差取绝对值再平均。
 
 \[
-L_{\mathrm{MSE}}=\frac{1}{nd}\sum_{i=1}^{n}\sum_{j=1}^{d} e_{ij}^{2},
+L_{\mathrm{MSE}}=\frac1n\sum_{i=1}^{n}(\hat y_i-y_i)^2,
+\qquad
+L_{\mathrm{MAE}}=\frac1n\sum_{i=1}^{n}|\hat y_i-y_i|.
+\]
+
+例如目标为 \((10,12,23)\)，对应预测为 \((10,12,14)\)，三个配对误差依次为 \(0,0,-9\)。MSE 为 \(27\)，MAE 为 \(3\)。
+
+若每个样本有 \(d\) 个输出，\(\hat y_{ij}\) 与 \(y_{ij}\) 分别表示同一样本 \(i\) 的同一个输出坐标 \(j\) 上的预测值与目标值。先逐元素相减，得到 \(n\) 行、\(d\) 列的误差表 \(e_{ij}=\hat y_{ij}-y_{ij}\)。当所有样本和坐标都等权时，对表中的 \(nd\) 个误差取平均：
+
+\[
+L_{\mathrm{MSE}}=\frac{1}{nd}\sum_{i=1}^{n}\sum_{j=1}^{d}e_{ij}^2,
 \qquad
 L_{\mathrm{MAE}}=\frac{1}{nd}\sum_{i=1}^{n}\sum_{j=1}^{d}|e_{ij}|.
 \]
 
-对单个样本，MSE 是平方欧氏距离除以 \(d\)，MAE 是各输出坐标的绝对差之和除以 \(d\)。例如误差为 \((3,-4)\) 时，欧氏距离为 \(5\)，MSE 为 \(25/2=12.5\)，MAE 为 \(7/2=3.5\)。
+两个求和索引分别遍历样本和输出坐标。单输出时 \(d=1\)，公式就回到上面的标量情形。
 
-由于 \(\partial e_{ij}/\partial\hat y_{ij}=1\)，这两个平均损失对预测值的导数分别为
+由于 \(\partial e_{ij}/\partial\hat y_{ij}=1\)，等权平均时，这两个损失对预测值的导数分别为
 
 \[
 \frac{\partial L_{\mathrm{MSE}}}{\partial\hat y_{ij}}
