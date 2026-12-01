@@ -13,10 +13,11 @@ import torch.nn.functional as F
 
 def residual_losses() -> None:
     residual = np.linspace(-4, 4, 401)
-    huber = np.where(abs(residual) <= 1, residual**2 / 2, abs(residual) - 0.5)
+    delta = 2
+    huber = np.where(abs(residual) <= delta, residual**2 / 2, delta * (abs(residual) - delta / 2))
     prediction = torch.from_numpy(residual)
     expected = F.huber_loss(
-        prediction, torch.zeros_like(prediction), reduction="none", delta=1
+        prediction, torch.zeros_like(prediction), reduction="none", delta=delta
     )
     np.testing.assert_allclose(huber, expected.numpy())
 
@@ -25,35 +26,35 @@ def residual_losses() -> None:
         ("Half squared", "#315dba", "-", residual**2 / 2, residual),
         ("Absolute", "#a45022", ":", abs(residual),
          np.where(residual == 0, np.nan, np.sign(residual))),
-        ("Huber", "#117765", "--", huber, np.clip(residual, -1, 1)),
+        ("Huber", "#117765", "--", huber, np.clip(residual, -delta, delta)),
     ):
         loss_ax.plot(residual, loss, color=color, linestyle=style)
         grad_ax.plot(residual, gradient, color=color, linestyle=style)
         loss_ax.annotate(label, (4, loss[-1]), xytext=(5, 0), textcoords="offset points",
                          color=color, va="center", fontsize=8, fontweight="bold")
-    for threshold in (-1, 1):
+    for threshold in (-delta, delta):
         grad_ax.axvline(threshold, color="#a0aebe", linewidth=0.9, zorder=0)
-    grad_ax.annotate(r"$-\delta$", (-1, 1.65), ha="center", color="#435369")
-    grad_ax.annotate(r"$\delta$", (1, 1.65), ha="center", color="#435369")
-    loss_ax.set(title="Loss", xlabel="Residual", xlim=(-4.2, 6.1), ylim=(-0.2, 8.7))
-    grad_ax.set(title="Derivative", xlabel="Residual", xlim=(-4.2, 4.2))
+    grad_ax.annotate(r"$-\delta$", (-delta, 2.45), ha="center", color="#435369")
+    grad_ax.annotate(r"$\delta$", (delta, 2.45), ha="center", color="#435369")
+    loss_ax.set(title="Loss", xlabel="Prediction error", xlim=(-4.2, 6.1), ylim=(-0.2, 8.7))
+    grad_ax.set(title="Derivative", xlabel="Prediction error", xlim=(-4.2, 4.2))
     fig.savefig(Path(__file__).with_name("residual-losses.svg"), metadata={"Date": None})
     plt.close(fig)
-    examples = torch.tensor([0.5, 4.0])
-    losses = F.huber_loss(examples, torch.zeros_like(examples), reduction="none")
-    print("Huber at residuals 0.5 and 4:", ", ".join(f"{x:.3f}" for x in losses))
 
 
 def regression_comparison() -> None:
     offsets = torch.linspace(-1, 5, 601, dtype=torch.float64)
     reference = torch.tensor([10., 20.], dtype=offsets.dtype)
     candidates = reference + offsets[:, None]
-    observations = torch.tensor(
-        [[[10, 20], [10, 20], [10, 20]], [[10, 20], [10, 20], [19, 26]]],
+    promotion = torch.tensor([0., 1., 2.], dtype=offsets.dtype)
+    uplift = promotion[:, None] * torch.tensor([2., 1.], dtype=offsets.dtype)
+    sales = torch.tensor(
+        [[[10, 20], [12, 21], [14, 22]], [[10, 20], [12, 21], [23, 28]]],
         dtype=offsets.dtype,
     )
-    # Each objective is separable across x and y. Search each coordinate independently.
-    residual = candidates[None, :, None, :] - observations[:, None, :, :]
+    # For each product, vary its baseline b in the model y_hat = b + uplift.
+    predictions = candidates[:, None, :] + uplift[None, :, :]
+    residual = predictions[None, :, :, :] - sales[:, None, :, :]
     curves = (
         residual.square().mean(dim=2),
         residual.abs().mean(dim=2),
@@ -68,7 +69,7 @@ def regression_comparison() -> None:
         best = candidates[minima, torch.arange(2)]
         torch.testing.assert_close(best, torch.tensor([[10, 20], expected], dtype=best.dtype))
         print(f"{name}: before={best[0].tolist()}, after={best[1].tolist()}")
-        for coordinate, label in enumerate(("x", "y")):
+        for coordinate, label in enumerate(("Product 1", "Product 2")):
             ax = axes[coordinate, column]
             for row, (case, color, style) in enumerate((
                 ("Original", "#66758a", "--"), ("One shifted reading", "#315dba", "-"),
@@ -77,10 +78,10 @@ def regression_comparison() -> None:
                 ax.plot(candidates[:, coordinate], loss, label=case, color=color, linestyle=style)
                 ax.scatter(best[row, coordinate], loss[minima[row, coordinate]],
                            color=color, s=32, zorder=3)
-            ax.set(title=f"{name} · {label} = {expected[coordinate]}",
-                   xlabel=f"Predicted {label} (cm)")
-    axes[0, 0].set_ylabel("Mean x loss")
-    axes[1, 0].set_ylabel("Mean y loss")
+            ax.set(title=f"{name} · {label}",
+                   xlabel=f"Baseline sales (units) · best {expected[coordinate]}")
+    axes[0, 0].set_ylabel("Mean loss")
+    axes[1, 0].set_ylabel("Mean loss")
     axes[0, -1].legend(loc="upper left", fontsize=8)
     fig.savefig(Path(__file__).with_name("regression-comparison.svg"), metadata={"Date": None})
     plt.close(fig)
