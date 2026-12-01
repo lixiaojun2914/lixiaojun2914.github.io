@@ -123,8 +123,8 @@ if __name__ == "__main__":
     plt.style.use(Path(__file__).with_name("blog-figures.mplstyle"))
     compare_residual_measures()
     plot_residual_constraints()
-    compare([1, 2, 3])
-    compare([1, 2, 30])
+    compare([0, 0, 0])
+    compare([0, 0, 9])
     fig, axes = plt.subplots(2, 2, figsize=(8, 5), sharex="row", sharey=True,
                              layout="constrained")
     axes[0, 0].set_title("Sample mean")
