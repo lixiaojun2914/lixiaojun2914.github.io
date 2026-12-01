@@ -43,52 +43,53 @@ def residual_losses() -> None:
 
 
 def regression_comparison() -> None:
-    offsets = torch.linspace(-1, 5, 601, dtype=torch.float64)
-    reference = torch.tensor([10., 20.], dtype=offsets.dtype)
-    candidates = reference + offsets[:, None]
-    promotion = torch.tensor([0., 1., 2.], dtype=offsets.dtype)
-    uplift = promotion[:, None] * torch.tensor([2., 1.], dtype=offsets.dtype)
-    sales = torch.tensor(
-        [[[10, 20], [12, 21], [14, 22]], [[10, 20], [12, 21], [23, 28]]],
-        dtype=offsets.dtype,
-    )
-    # For each product, vary its baseline b in the model y_hat = b + uplift.
-    predictions = candidates[:, None, :] + uplift[None, :, :]
-    residual = predictions[None, :, :, :] - sales[:, None, :, :]
+    x = torch.tensor([0., 1., 2.], dtype=torch.float64)
+    y = torch.tensor([10., 12., 23.], dtype=x.dtype)
+    intercepts = torch.linspace(8, 16, 801, dtype=x.dtype)
+    predictions = 2 * x[None, :] + intercepts[:, None]
+    error = predictions - y
     curves = (
-        residual.square().mean(dim=2),
-        residual.abs().mean(dim=2),
-        F.huber_loss(residual, torch.zeros_like(residual), delta=2, reduction="none")
-        .mean(dim=2),
+        error.square().mean(dim=1),
+        error.abs().mean(dim=1),
+        F.huber_loss(predictions, y.expand_as(predictions), delta=2, reduction="none")
+        .mean(dim=1),
     )
-    fig, axes = plt.subplots(2, 3, figsize=(8, 5.6), layout="constrained")
-    for column, (name, losses, expected) in enumerate(zip(
-        ("MSE", "MAE", "Huber"), curves, ((13, 22), (10, 20), (11, 21))
-    )):
-        minima = losses.argmin(dim=1)
-        best = candidates[minima, torch.arange(2)]
-        torch.testing.assert_close(best, torch.tensor([[10, 20], expected], dtype=best.dtype))
-        print(f"{name}: before={best[0].tolist()}, after={best[1].tolist()}")
-        for coordinate, label in enumerate(("Product 1", "Product 2")):
-            ax = axes[coordinate, column]
-            for row, (case, color, style) in enumerate((
-                ("Original", "#66758a", "--"), ("One shifted reading", "#315dba", "-"),
-            )):
-                loss = losses[row, :, coordinate]
-                ax.plot(candidates[:, coordinate], loss, label=case, color=color, linestyle=style)
-                ax.scatter(best[row, coordinate], loss[minima[row, coordinate]],
-                           color=color, s=32, zorder=3)
-            ax.set(title=f"{name} · {label}",
-                   xlabel=f"Baseline sales (units) · best {expected[coordinate]}")
-    axes[0, 0].set_ylabel("Mean loss")
-    axes[1, 0].set_ylabel("Mean loss")
-    axes[0, -1].legend(loc="upper left", fontsize=8)
+    given_line = torch.where(intercepts == 10)[0].item()
+    np.testing.assert_allclose([loss[given_line] for loss in curves], [27, 3, 16 / 3])
+    print("Candidate y = 2x + 10: MSE=27, MAE=3, Huber=16/3")
+
+    fig = plt.figure(figsize=(8, 4.5), layout="constrained")
+    grid = fig.add_gridspec(3, 2, width_ratios=(1.15, 1))
+    fit = fig.add_subplot(grid[:, 0])
+    fit.scatter(x, y, label="Data", color="#26354a", s=40, zorder=4)
+    dense_x = np.linspace(-0.05, 2.05, 80)
+    methods = (
+        ("MSE", 13, "#315dba", "-"),
+        ("MAE", 10, "#a45022", "--"),
+        ("Huber", 11, "#117765", "-."),
+    )
+    for row, ((name, expected, color, style), losses) in enumerate(zip(methods, curves)):
+        minimum = losses.argmin().item()
+        best = intercepts[minimum].item()
+        np.testing.assert_allclose(best, expected)
+        fit.plot(dense_x, 2 * dense_x + best, label=f"{name}: b = {best:g}",
+                 color=color, linestyle=style)
+        ax = fig.add_subplot(grid[row, 1])
+        ax.plot(intercepts, losses, color=color)
+        ax.scatter(best, losses[minimum], color=color, s=32, zorder=3)
+        ax.set(title=f"{name} · minimum at {best:g}", ylabel="Loss",
+               xticks=[8, 10, 12, 14, 16])
+        if row == 2:
+            ax.set_xlabel("Intercept b")
+        print(f"{name}: y_hat = 2x + {best:g}")
+    fit.set(title="Fits with slope fixed at 2", xlabel="Input x", ylabel="Target y")
+    fit.legend(loc="upper left", fontsize=8)
     fig.savefig(Path(__file__).with_name("regression-comparison.svg"), metadata={"Date": None})
     plt.close(fig)
 
 
 def classification_losses() -> None:
-    # Each row stores (P(pass), P(defective)) for four inspection samples.
+    # Each row stores (P(class 0), P(class 1)) for four samples.
     class_probs = torch.tensor([
         [[0.20, 0.80], [0.80, 0.20], [0.20, 0.80], [0.49, 0.51]],
         [[0.01, 0.99], [0.99, 0.01], [0.01, 0.99], [0.01, 0.99]],
