@@ -45,42 +45,57 @@ def residual_losses() -> None:
 
 
 def regression_comparison() -> None:
-    predictions = torch.linspace(-1, 5, 601, dtype=torch.float64)
-    observations = torch.tensor([[0, 0, 0], [0, 0, 9]], dtype=torch.float64)
-    residual = predictions[None, :, None] - observations[:, None, :]
-    curves = (
-        residual.square().mean(dim=-1),
-        residual.abs().mean(dim=-1),
-        F.huber_loss(residual, torch.zeros_like(residual), delta=2, reduction="none")
-        .mean(dim=-1),
+    offsets = torch.linspace(-1, 5, 601, dtype=torch.float64)
+    reference = torch.tensor([10., 20.], dtype=offsets.dtype)
+    candidates = reference + offsets[:, None]
+    observations = torch.tensor(
+        [[[10, 20], [10, 20], [10, 20]], [[10, 20], [10, 20], [19, 26]]],
+        dtype=offsets.dtype,
     )
-    fig, axes = plt.subplots(1, 3, figsize=(8, 3.2), layout="constrained")
-    for ax, name, losses, expected in zip(
-        axes, ("MSE", "MAE", r"Huber ($\delta=2$)"), curves, (3, 0, 1)
-    ):
+    # Each objective is separable across x and y. Search each coordinate independently.
+    residual = candidates[None, :, None, :] - observations[:, None, :, :]
+    curves = (
+        residual.square().mean(dim=2),
+        residual.abs().mean(dim=2),
+        F.huber_loss(residual, torch.zeros_like(residual), delta=2, reduction="none")
+        .mean(dim=2),
+    )
+    fig, axes = plt.subplots(2, 3, figsize=(8, 5.6), layout="constrained")
+    for column, (name, losses, expected) in enumerate(zip(
+        ("MSE", "MAE", "Huber"), curves, ((13, 22), (10, 20), (11, 21))
+    )):
         minima = losses.argmin(dim=1)
-        best = predictions[minima]
-        torch.testing.assert_close(best, torch.tensor([0., expected], dtype=best.dtype))
-        for row, (label, color, style) in enumerate((
-            ("Before", "#66758a", "--"),
-            ("After", "#315dba", "-"),
-        )):
-            ax.plot(predictions, losses[row], label=label, color=color, linestyle=style)
-            ax.scatter(best[row], losses[row, minima[row]], color=color, s=32, zorder=3)
-        ax.set(title=f"{name} · after: c = {expected}", xlabel="Constant prediction c")
-        print(f"{name}: before={best[0]:.0f}, after={best[1]:.0f}")
-    axes[0].set_ylabel("Mean loss (scale varies by panel)")
-    axes[-1].legend(loc="upper left", fontsize=8)
+        best = candidates[minima, torch.arange(2)]
+        torch.testing.assert_close(best, torch.tensor([[10, 20], expected], dtype=best.dtype))
+        print(f"{name}: before={best[0].tolist()}, after={best[1].tolist()}")
+        for coordinate, label in enumerate(("x", "y")):
+            ax = axes[coordinate, column]
+            for row, (case, color, style) in enumerate((
+                ("Original", "#66758a", "--"), ("One shifted reading", "#315dba", "-"),
+            )):
+                loss = losses[row, :, coordinate]
+                ax.plot(candidates[:, coordinate], loss, label=case, color=color, linestyle=style)
+                ax.scatter(best[row, coordinate], loss[minima[row, coordinate]],
+                           color=color, s=32, zorder=3)
+            ax.set(title=f"{name} · {label} = {expected[coordinate]}",
+                   xlabel=f"Predicted {label} (cm)")
+    axes[0, 0].set_ylabel("Mean x loss")
+    axes[1, 0].set_ylabel("Mean y loss")
+    axes[0, -1].legend(loc="upper left", fontsize=8)
     fig.savefig(Path(__file__).with_name("regression-comparison.svg"), metadata={"Date": None})
     plt.close(fig)
 
 
 def classification_losses() -> None:
-    true_class_prob = torch.tensor(
-        [[0.8, 0.8, 0.8, 0.49], [0.99, 0.99, 0.99, 0.01]], dtype=torch.float64
-    )
-    labels = torch.tensor([1., 0., 1., 0.], dtype=torch.float64).expand_as(true_class_prob)
-    positive_prob = torch.where(labels == 1, true_class_prob, 1 - true_class_prob)
+    # Each row stores (P(pass), P(defective)) for four inspection samples.
+    class_probs = torch.tensor([
+        [[0.20, 0.80], [0.80, 0.20], [0.20, 0.80], [0.49, 0.51]],
+        [[0.01, 0.99], [0.99, 0.01], [0.01, 0.99], [0.01, 0.99]],
+    ], dtype=torch.float64)
+    labels = torch.tensor([1, 0, 1, 0]).expand(class_probs.shape[:2])
+    true_class_prob = class_probs.gather(-1, labels.unsqueeze(-1)).squeeze(-1)
+    positive_prob = class_probs[..., 1]
+    labels = labels.to(positive_prob.dtype)
     logits = torch.logit(positive_prob)
     losses = F.binary_cross_entropy_with_logits(logits, labels, reduction="none")
     accuracy = ((logits >= 0) == labels).to(logits.dtype).mean(dim=1)
@@ -127,7 +142,7 @@ def distribution_comparison() -> None:
           f"reverse KL={reverse_kl:.4f}")
 
 def distribution_transport() -> None:
-    positions = np.array([0, 1, 3])
+    positions = np.array([10, 11, 13])
     target = np.array([1.0, 0.0, 0.0])
     fig, axes = plt.subplots(2, 2, figsize=(8, 4.4), layout="constrained")
 
@@ -148,9 +163,10 @@ def distribution_transport() -> None:
             # In one dimension, W1 integrates the absolute difference of the CDFs.
             cdf_gap = np.abs(np.cumsum(target - prediction)[:-1])
             wasserstein = cdf_gap @ np.diff(positions)
-            distance = positions[destination]
+            endpoint = positions[destination]
+            distance = endpoint - positions[0]
             np.testing.assert_allclose(wasserstein, (1 - retained) * distance)
-            print(f"Retained={retained:g}, destination={distance}: "
+            print(f"Retained={retained:g}, destination={endpoint} ms: "
                   f"KL={forward_kl:.4f}, JS={js:.4f}, W1={wasserstein:g}")
 
             ax = axes[row, col]
@@ -158,18 +174,18 @@ def distribution_transport() -> None:
                     basefmt=" ", label="Target")
             ax.stem(positions + 0.10, prediction, linefmt="#117765", markerfmt="D",
                     basefmt=" ", label="Prediction")
-            ax.annotate("", (distance, -0.20), (0, -0.20),
+            ax.annotate("", (endpoint, -0.20), (positions[0], -0.20),
                         arrowprops={"arrowstyle": "->", "color": "#435369", "lw": 1.7})
-            ax.text(distance / 2, -0.37, f"Move {1-retained:g} · cost {wasserstein:g}",
+            ax.text((positions[0] + endpoint) / 2, -0.37, f"Move {1-retained:g} · cost {wasserstein:g}",
                     ha="center", fontsize=8)
-            ax.set(xlim=(-0.55, 3.6), ylim=(-0.49, 1.18),
-                   xticks=[0, 1, 2, 3], yticks=[0, 0.5, 1],
-                   title=f"Retain {retained:g} at 0 · move rest to {distance}")
+            ax.set(xlim=(9.45, 13.6), ylim=(-0.49, 1.18),
+                   xticks=[10, 11, 12, 13], yticks=[0, 0.5, 1],
+                   title=f"Retain {retained:g} at 10 · move rest to {endpoint}")
     axes[0, 0].legend(loc="upper right", frameon=False, fontsize=8)
     for ax in axes[:, 0]:
         ax.set_ylabel("Probability mass")
     for ax in axes[-1]:
-        ax.set_xlabel("Position")
+        ax.set_xlabel("Request latency (ms)")
     fig.savefig(Path(__file__).with_name("distribution-transport.svg"), metadata={"Date": None})
     plt.close(fig)
 
