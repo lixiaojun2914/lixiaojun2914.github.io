@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 186" role="img" aria-labelledby="title desc">
+  <title id="title">输入位置与下一词元目标的对齐</title>
+  <desc id="desc">从左到右，四个输入词元为我、想、喝、水。前三个位置的目标分别是想、喝、水，第四个位置没有目标。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#536b88"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="678" height="184" rx="12" fill="#f8fafc" stroke="#d7e0ea"/>
+  <g font-family="PingFang SC, Noto Sans CJK SC, Microsoft YaHei, sans-serif" fill="#24364b">
+    <g font-size="19">
+      <text x="28" y="64">输入词元</text>
+      <text x="28" y="149">目标词元</text>
+    </g>
+    <g fill="#e2ebfb" stroke="#bdcfea">
+      <rect x="162" y="34" width="94" height="44" rx="7"/>
+      <rect x="280" y="34" width="94" height="44" rx="7"/>
+      <rect x="398" y="34" width="94" height="44" rx="7"/>
+      <rect x="516" y="34" width="94" height="44" rx="7"/>
+    </g>
+    <g stroke="#536b88" stroke-width="2" marker-end="url(#arrow)">
+      <path d="M209 83v33"/>
+      <path d="M327 83v33"/>
+      <path d="M445 83v33"/>
+    </g>
+    <g fill="#dff1ed" stroke="#b2d5cb">
+      <rect x="162" y="120" width="94" height="44" rx="7"/>
+      <rect x="280" y="120" width="94" height="44" rx="7"/>
+      <rect x="398" y="120" width="94" height="44" rx="7"/>
+    </g>
+    <g font-size="24" text-anchor="middle">
+      <text x="209" y="65">我</text>
+      <text x="327" y="65">想</text>
+      <text x="445" y="65">喝</text>
+      <text x="563" y="65">水</text>
+      <text x="209" y="151">想</text>
+      <text x="327" y="151">喝</text>
+      <text x="445" y="151">水</text>
+      <text x="563" y="149" font-size="18" fill="#536b88">无目标</text>
+    </g>
+  </g>
+</svg>
