@@ -195,10 +195,13 @@ H(q,p)=\mathbb E_{Y\sim q}[I(p_Y)]
 L_{\mathrm{BCE}}(p,y)=-y\log p-(1-y)\log(1-p).
 \]
 
-模型通常输出未归一化的得分，即 logit \(z\)。通过 sigmoid 函数得到正类概率：
+二分类模型通常输出一个实数得分 \(z\)，通过 sigmoid 将它转换为正类概率 \(p\)。反过来，logit 是 sigmoid 的反函数，等于正类概率与负类概率之比的自然对数，即**对数几率**（log odds）。
 
 \[
-p=\sigma(z)=\frac{1}{1+e^{-z}}.
+p=\sigma(z)=\frac{1}{1+e^{-z}},
+\qquad
+z=\operatorname{logit}(p)=\ln\frac{p}{1-p},
+\quad p\in(0,1).
 \]
 
 使用 PyTorch 的 \(\operatorname{BCEWithLogitsLoss}\) 时直接传入 \(z\)，由算子以数值稳定的形式计算 sigmoid 与对数损失。
