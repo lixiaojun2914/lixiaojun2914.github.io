@@ -169,14 +169,15 @@ I(p_k)=-\ln p_k.
 设 \(Y\) 为取值于 \(\{1,\ldots,K\}\) 的离散随机变量。记 \(q_k=P(Y=k)\) 为目标分布赋给第 \(k\) 类的概率，记 \(p_k\) 为模型预测该类的概率。目标分布 \(q\) 的**信息熵**定义为
 
 \[
-H(q)=\mathbb E_{Y\sim q}[-\log q_Y]
+H(q)=\mathbb E_{Y\sim q}[I(q_Y)]
 =-\sum_{k:q_k>0}q_k\log q_k.
 \]
 
-在同一目标分布 \(q\) 下，对模型预测概率的负对数取期望，得到**交叉熵**：
+计算**交叉熵**时，用模型预测分布 \(p\) 计算每个类别的自信息量 \(I(p_k)\)，再按目标分布 \(q\) 加权平均：
 
 \[
-H(q,p)=\mathbb E_{Y\sim q}[-\log p_Y]
+H(q,p)=\mathbb E_{Y\sim q}[I(p_Y)]
+=\mathbb E_{Y\sim q}[-\log p_Y]
 =-\sum_{k:q_k>0}q_k\log p_k.
 \]
 
