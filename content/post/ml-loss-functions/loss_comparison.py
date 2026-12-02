@@ -153,7 +153,7 @@ def distribution_comparison() -> None:
           f"reverse KL={reverse_kl:.4f}")
 
 def distribution_transport() -> None:
-    positions = np.array([10, 11, 13])
+    positions = np.array([0, 1, 3])
     target = np.array([1.0, 0.0, 0.0])
     fig, axes = plt.subplots(2, 2, figsize=(8, 4.4), layout="constrained")
 
@@ -177,7 +177,7 @@ def distribution_transport() -> None:
             endpoint = positions[destination]
             distance = endpoint - positions[0]
             np.testing.assert_allclose(wasserstein, (1 - retained) * distance)
-            print(f"Retained={retained:g}, destination={endpoint} ms: "
+            print(f"Retained={retained:g}, destination={endpoint}: "
                   f"KL={forward_kl:.4f}, JS={js:.4f}, W1={wasserstein:g}")
 
             ax = axes[row, col]
@@ -189,14 +189,14 @@ def distribution_transport() -> None:
                         arrowprops={"arrowstyle": "->", "color": "#435369", "lw": 1.7})
             ax.text((positions[0] + endpoint) / 2, -0.37, f"Move {1-retained:g} · cost {wasserstein:g}",
                     ha="center", fontsize=8)
-            ax.set(xlim=(9.45, 13.6), ylim=(-0.49, 1.18),
-                   xticks=[10, 11, 12, 13], yticks=[0, 0.5, 1],
-                   title=f"Retain {retained:g} at 10 · move rest to {endpoint}")
+            ax.set(xlim=(-0.55, 3.6), ylim=(-0.49, 1.18),
+                   xticks=[0, 1, 2, 3], yticks=[0, 0.5, 1],
+                   title=f"Retain {retained:g} at 0 · move rest to {endpoint}")
     axes[0, 0].legend(loc="upper right", frameon=False, fontsize=8)
     for ax in axes[:, 0]:
         ax.set_ylabel("Probability mass")
     for ax in axes[-1]:
-        ax.set_xlabel("Request latency (ms)")
+        ax.set_xlabel("Position")
     fig.savefig(Path(__file__).with_name("distribution-transport.svg"), metadata={"Date": None})
     plt.close(fig)
 
