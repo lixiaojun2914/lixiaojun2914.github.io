@@ -225,35 +225,37 @@ z=\operatorname{logit}(p)=\ln\frac{p}{1-p},
 
 ### 4.4 多类交叉熵
 
-设类别集合为 \(\{1,\ldots,K\}\)，每个样本恰有一个真实类别。对固定输入 \(x\)，模型输出 \(K\) 个未归一化得分 \(z_1,\ldots,z_K\)。Softmax 将得分转换为条件类别概率
+设每个样本恰有一个真实类别，类别编号为 \(1,\ldots,K\)。下面沿用第 4.2 节的三分类样本，真实类别为 \(y=2\)。
+
+**从得分到概率。** 对输入 \(x\)，模型输出一组得分 \(\boldsymbol z=(z_1,\ldots,z_K)\)，称为 logits。Softmax 用所有类别的指数得分之和归一化，得到每个类别的预测概率。
 
 \[
 p_k=P_\theta(Y=k\mid X=x)
-=\frac{\exp(z_k)}{\sum_{j=1}^K\exp(z_j)}.
+=\frac{\exp(z_k)}{\sum_{j=1}^{K}\exp(z_j)}.
 \]
 
-设该样本的真实类别为 \(y\)，其独热目标分布为 \(q_k=\mathbf 1_{\{k=y\}}\)。交叉熵中只有真实类别对应的一项，所以单样本损失为
+若 \(\boldsymbol z=(\log 2,\log 3,\log 5)\)，取指数后得到 \((2,3,5)\)，除以总和 \(10\) 得到 \(\boldsymbol p=(0.2,0.3,0.5)\)。
+
+**从概率到损失。** 样本的真实类别为 \(2\)，所以单样本损失为 \(-\log p_2=-\log 0.3\approx1.204\)。将 softmax 代入负对数，就能直接用 logits 表示损失。
 
 \[
-L=-\sum_{k=1}^{K}q_k\log p_k
-=-\log p_y
-=\log\!\left(\sum_{j=1}^K\exp(z_j)\right)-z_y.
+L=-\log p_y
+=\log\!\left(\sum_{j=1}^{K}\exp(z_j)\right)-z_y.
 \]
 
-对数内的求和遍历全部类别，用于归一化概率。\(z_y\) 是真实类别的得分。批量训练时，先计算每个样本的损失，再对样本取平均。
+损失取真实类别的概率 \(p_y\)，而该概率的分母包含全部类别的指数得分。因此，单独改变任一类别的得分都会影响损失。批量训练时，可以对各样本的损失取平均。
 
-对单样本的第 \(k\) 个 logit 求导。对数求和项的导数为 \(p_k\)，而 \(z_y\) 对 \(z_k\) 的导数为 \(\mathbf 1_{\{k=y\}}\)，因此
+**从损失到梯度。** 对第 \(k\) 个得分 \(z_k\) 求导。上式第一项的导数为 \(p_k\)，第二项的导数为 \(-1\)（\(k=y\)）或 \(0\)（\(k\ne y\)）。记 \(q_k=\mathbf 1_{\{k=y\}}\)，将各分量合在一起得到
 
 \[
-\frac{\partial L}{\partial z_k}
-=p_k-q_k=p_k-\mathbf 1_{\{k=y\}}.
+\nabla_{\boldsymbol z}L=\boldsymbol p-\boldsymbol q.
 \]
 
-例如，若 \(\boldsymbol z=(\log 2,\log 3,\log 5)\)，则 \(\boldsymbol p=(0.2,0.3,0.5)\)。真实类别为 \(2\) 时，损失为 \(-\log 0.3\approx1.204\)，对三个 logits 的梯度为 \((0.2,-0.7,0.5)\)。如果直接沿 logits 的负梯度移动，真实类别得分上升，其余得分下降。训练模型时，这些梯度经由 logits 传到共享的模型参数。
+在本例中，目标分布为 \(\boldsymbol q=(0,1,0)\)，所以梯度为 \((0.2,-0.7,0.5)\)。沿 logits 的负梯度方向移动时，第 \(2\) 类的得分上升，其余得分下降。训练时，反向传播将这组梯度经由 logits 传到模型参数。
 
-若目标为软标签，\(q\) 可以在多个类别上有正概率。此时应使用完整的 \(-\sum_{k:q_k>0}q_k\log p_k\)，固定 \(q\) 时梯度仍为 \(p_k-q_k\)。
+若目标为固定的软标签分布 \(\boldsymbol q\)，可用完整的交叉熵 \(-\sum_{k:q_k>0}q_k\log p_k\)，对 logits 的梯度仍为 \(\boldsymbol p-\boldsymbol q\)。
 
-实现上，PyTorch 的交叉熵接口接受从 \(0\) 到 \(K-1\) 的类别索引和未经 softmax 的 logits（见 [PyTorch 交叉熵接口](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)）。多标签任务中，如果多个标签可同时成立，可以对每个标签分别计算二元交叉熵。
+**实现说明。** 使用 PyTorch 的交叉熵接口时，输入未经 softmax 的 logits。用硬标签时，类别索引从 \(0\) 开始，本例的第 \(2\) 类对应索引 \(1\)。[PyTorch 交叉熵接口](https://docs.pytorch.org/docs/stable/generated/torch.nn.CrossEntropyLoss.html)
 
 ### 4.5 自回归语言模型的词元级交叉熵
 
