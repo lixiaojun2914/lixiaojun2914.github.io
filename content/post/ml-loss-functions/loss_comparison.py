@@ -127,19 +127,6 @@ def classification_losses() -> None:
     fig.savefig(Path(__file__).with_name("classification-comparison.svg"), metadata={"Date": None})
     plt.close(fig)
 
-    correct_probabilities = torch.tensor([0.8, 0.2, 0.1], dtype=torch.float64)
-    others = (1 - correct_probabilities) / 2
-    token_logits = torch.column_stack((correct_probabilities, others, others)).log()
-    all_targets = torch.tensor([0, 0, 0])
-    masked_targets = torch.tensor([-100, 0, 0])
-    all_loss = F.cross_entropy(token_logits, all_targets)
-    masked_loss = F.cross_entropy(token_logits, masked_targets, ignore_index=-100)
-    torch.testing.assert_close(all_loss, -correct_probabilities.log().mean())
-    torch.testing.assert_close(masked_loss, -correct_probabilities[1:].log().mean())
-    print(f"Token CE: all={all_loss:.3f}, masked={masked_loss:.3f}")
-    token_losses = F.cross_entropy(token_logits, all_targets, reduction="none")
-    print("Per-token CE:", ", ".join(f"{x:.3f}" for x in token_losses))
-
 
 def distribution_comparison() -> None:
     target = np.array([0.8, 0.2])
