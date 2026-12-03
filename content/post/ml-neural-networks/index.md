@@ -136,7 +136,9 @@ for _ in range(3000):
 
 蓝、绿背景是模型预测的类别，圆点和方点是真实类别。带 ReLU 的模型中，对角线上的同类点落在同色区域，分界线已不局限于一条直线。右图是每轮结束后在四个点上计算的平均损失。\(2/4\) 是这次运行的结果，线性不可分保证的是任何仿射判别边界都无法四点全对。这四个点检验的是拟合能力。
 
-## 六、常用激活函数与输出变换
+## 六、常用激活函数、门控与输出变换
+
+### 6.1 逐元素激活
 
 选择隐藏层激活时，可以比较输出范围、负输入怎样处理，以及导数在各个输入区间有多大。图中蓝实线为函数，绿虚线为导数，各面板的纵轴尺度单独设置。
 
@@ -150,6 +152,42 @@ for _ in range(3000):
 | Leaky ReLU | \(\max(\alpha z,z)\)，其中 \(\alpha\in(0,1)\) | 负半轴保留斜率 \(\alpha\)，图中取 \(0.1\)。 |
 | GELU | \(z\Phi(z)\)，\(\Phi\) 是标准正态分布的 CDF | 平滑地调节输入的保留程度。导数为 \(\Phi(z)+z\varphi(z)\)，其中 \(\varphi\) 为标准正态密度。见 [GELU 原论文](https://arxiv.org/abs/1606.08415)。 |
 | SiLU | \(z\sigma(z)\) | 用 sigmoid 对输入进行平滑缩放。导数为 \(\sigma(z)+z\sigma(z)(1-\sigma(z))\)。 |
+
+### 6.2 门控单元：GLU、ReGLU、GEGLU 与 SwiGLU
+
+对同一个输入 \(x\) 做两次仿射变换。内容支路得到 \(u=W_u x+b_u\)，门控支路得到 \(v=W_v x+b_v\)。两条支路的输出维数相同。对 \(v\) 做逐元素激活，再与 \(u\) 逐元素相乘，得到门控输出
+
+\[
+h=u\odot\phi(v).
+\]
+
+四种写法共用这两条支路，只更换门控支路的激活函数。门控结构也可以用于 Transformer 的前馈层，后面再讨论完整的前馈层。见 [GLU 原论文](https://arxiv.org/abs/1612.08083)与 [GLU Variants Improve Transformer](https://arxiv.org/abs/2002.05202)。
+
+| 单元 | 门控函数 \(\phi\) | 门控值的特点 |
+| --- | --- | --- |
+| GLU | Sigmoid | 在 \(0\) 和 \(1\) 之间，按比例衰减内容支路。 |
+| ReGLU | ReLU | 门控输入为负时将对应通道置零，门控输入大于 \(1\) 时可以放大。 |
+| GEGLU | GELU | 平滑变化，门控输入为负时仍可能得到小的负值。 |
+| SwiGLU | SiLU，即 \(v\sigma(v)\) | 同样平滑，允许负门控值，也能在正半轴放大内容。 |
+
+例如，内容支路输出 \(u=(2,3)\)，门控支路输出 \(v=(-1,2)\)。ReGLU 的门控值为 \((0,2)\)，所以结果是 \((0,6)\)。这一组输入同时展示了关闭和放大两个通道。GLU 的门控值约为 \((0.269,0.881)\)，两个通道则都被衰减。
+
+~~~python
+from math import erf
+import numpy as np
+
+u = np.array([2., 3.])
+v = np.array([-1., 2.])
+sigmoid_v = 1 / (1 + np.exp(-v))
+gelu_v = 0.5 * v * (1 + np.array([erf(t / np.sqrt(2)) for t in v]))
+
+print(u * sigmoid_v)           # GLU
+print(u * np.maximum(v, 0))    # ReGLU
+print(u * gelu_v)              # GEGLU
+print(u * v * sigmoid_v)       # SwiGLU
+~~~
+
+### 6.3 Softmax 与类别概率
 
 softmax 将一组互斥类别的得分转成概率。给定 \(K\) 个 logits，令 \(m=\max_j z_j\)，则
 
