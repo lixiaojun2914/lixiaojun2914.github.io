@@ -150,15 +150,7 @@ def wasserstein_example() -> None:
     print(f"Wasserstein example: W1={wasserstein:g}")
 
 
-def preference_and_regularization() -> None:
-    policy_gaps = torch.tensor([0.5, 1.5], dtype=torch.float64)
-    reference_gap = 0.5
-    beta = 1.0
-    losses = -F.logsigmoid(beta * (policy_gaps - reference_gap))
-    torch.testing.assert_close(losses[0], torch.tensor(np.log(2)))
-    assert losses[1] < losses[0]
-    print("DPO at relative gaps 0 and 1:", ", ".join(f"{x:.3f}" for x in losses))
-
+def regularization_example() -> None:
     weights = torch.tensor([1.0, 2.0], requires_grad=True)
     objective = (weights - 2).square() / 2 + weights.square() / 2
     objective.sum().backward()
@@ -173,4 +165,4 @@ if __name__ == "__main__":
     classification_losses()
     distribution_comparison()
     wasserstein_example()
-    preference_and_regularization()
+    regularization_example()
