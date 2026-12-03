@@ -1,0 +1,18 @@
+font.family: DejaVu Sans
+font.size: 10
+text.color: 25354a
+axes.labelcolor: 435369
+axes.edgecolor: c6d1df
+axes.spines.top: False
+axes.spines.right: False
+axes.titleweight: bold
+axes.grid: True
+axes.axisbelow: True
+grid.color: e5ebf2
+grid.linewidth: 0.8
+xtick.color: 435369
+ytick.color: 435369
+xtick.major.size: 0
+ytick.major.size: 0
+lines.linewidth: 2.2
+svg.fonttype: path
