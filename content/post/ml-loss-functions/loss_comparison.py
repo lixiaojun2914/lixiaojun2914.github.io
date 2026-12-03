@@ -151,11 +151,20 @@ def wasserstein_example() -> None:
 
 
 def regularization_example() -> None:
-    weights = torch.tensor([1.0, 2.0], requires_grad=True)
-    objective = (weights - 2).square() / 2 + weights.square() / 2
-    objective.sum().backward()
-    torch.testing.assert_close(weights.grad, torch.tensor([0.0, 2.0]))
-    print(f"L2 objective: J(1)={objective[0]:.3f}, J(2)={objective[1]:.3f}")
+    train_target, validation_target, strength = 0.5, 0.0, 1.0
+    grid = np.linspace(-1, 1, 2001)
+    train_loss = (grid - train_target)**2 / 2
+    for name, penalty, expected in (
+        ("None", np.zeros_like(grid), [0.5, 0, 0.25]),
+        ("L1", strength * np.abs(grid), [0, 0.25, 0]),
+        ("L2", strength * grid**2 / 2, [0.25, 0.0625, 0.0625]),
+    ):
+        weight = grid[np.argmin(train_loss + penalty)]
+        train_error = (weight - train_target)**2
+        validation_error = (weight - validation_target)**2
+        np.testing.assert_allclose([weight, train_error, validation_error], expected)
+        print(f"{name}: w={weight:g}, train MSE={train_error:g}, "
+              f"validation MSE={validation_error:g}")
 
 
 if __name__ == "__main__":
