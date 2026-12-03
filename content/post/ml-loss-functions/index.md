@@ -263,18 +263,23 @@ L=-\log p_y
 
 ### 5.1 KL 散度与交叉熵
 
-沿用 \(\boldsymbol q\) 表示目标分布、\(\boldsymbol p\) 表示预测分布。离散情形下，Kullback–Leibler 散度定义为
+沿用 \(q\) 表示目标分布，\(p\) 表示预测分布。当结果 \(Y\) 按 \(q\) 分布取值时，可以用 \(q_Y\) 或 \(p_Y\) 计算该结果的自信息量。用预测概率计算的自信息量减去用目标概率计算的自信息量，再对 \(Y\sim q\) 取期望，得到从 \(q\) 到 \(p\) 的 KL 散度（Kullback–Leibler divergence）。
 
 \[
-D_{\mathrm{KL}}(q\|p)=\sum_{k:q_k>0} q_k\log\frac{q_k}{p_k}.
+\begin{aligned}
+D_{\mathrm{KL}}(q\|p)
+&=\mathbb E_{Y\sim q}\!\left[I(p_Y)-I(q_Y)\right]\\
+&=\mathbb E_{Y\sim q}\!\left[\log q_Y-\log p_Y\right]\\
+&=\sum_{k:q_k>0}q_k\log\frac{q_k}{p_k}.
+\end{aligned}
 \]
 
-若某个 \(q_k>0\) 而 \(p_k=0\)，此方向的 KL 散度为正无穷。各项由 \(q_k\) 加权，交换两个分布会改变权重与对数比值。KL 散度通常不对称。
+若某个 \(q_k>0\) 而 \(p_k=0\)，此方向的 KL 散度为正无穷。交换 \(q\) 和 \(p\) 时，取期望所用的分布与对数比值都会改变，因此 KL 散度通常不对称。
 
-展开对数比值得到
+根据第 4.2 节的定义，上式中 \(\mathbb E_{Y\sim q}[I(p_Y)]\) 是交叉熵，\(\mathbb E_{Y\sim q}[I(q_Y)]\) 是信息熵，故
 
 \[
-H(q,p)=H(q)+D_{\mathrm{KL}}(q\|p).
+D_{\mathrm{KL}}(q\|p)=H(q,p)-H(q).
 \]
 
 当目标分布 \(q\) 固定时，\(H(q)\) 与预测参数无关。因此，最小化交叉熵和最小化 \(D_{\mathrm{KL}}(q\|p)\) 给出相同的最优解。
