@@ -139,53 +139,15 @@ def distribution_comparison() -> None:
     print(f"CE={cross_entropy:.4f}, H={entropy:.4f}, KL={forward_kl:.4f}, "
           f"reverse KL={reverse_kl:.4f}")
 
-def distribution_transport() -> None:
-    positions = np.array([0, 1, 3])
-    target = np.array([1.0, 0.0, 0.0])
-    fig, axes = plt.subplots(2, 2, figsize=(8, 4.4), layout="constrained")
-
-    def kl(first, second):
-        support = first > 0
-        if np.any(second[support] == 0):
-            return np.inf
-        return first[support] @ np.log(first[support] / second[support])
-
-    for row, retained in enumerate((0.5, 0.0)):
-        for col, destination in enumerate((1, 2)):
-            prediction = np.zeros_like(target)
-            prediction[0] = retained
-            prediction[destination] = 1 - retained
-            mixture = (target + prediction) / 2
-            forward_kl = kl(target, prediction)
-            js = (kl(target, mixture) + kl(prediction, mixture)) / 2
-            # In one dimension, W1 integrates the absolute difference of the CDFs.
-            cdf_gap = np.abs(np.cumsum(target - prediction)[:-1])
-            wasserstein = cdf_gap @ np.diff(positions)
-            endpoint = positions[destination]
-            distance = endpoint - positions[0]
-            np.testing.assert_allclose(wasserstein, (1 - retained) * distance)
-            print(f"Retained={retained:g}, destination={endpoint}: "
-                  f"KL={forward_kl:.4f}, JS={js:.4f}, W1={wasserstein:g}")
-
-            ax = axes[row, col]
-            ax.stem(positions, target, linefmt="#315dba", markerfmt="o",
-                    basefmt=" ", label="Target")
-            ax.stem(positions + 0.10, prediction, linefmt="#117765", markerfmt="D",
-                    basefmt=" ", label="Prediction")
-            ax.annotate("", (endpoint, -0.20), (positions[0], -0.20),
-                        arrowprops={"arrowstyle": "->", "color": "#435369", "lw": 1.7})
-            ax.text((positions[0] + endpoint) / 2, -0.37, f"Move {1-retained:g} · cost {wasserstein:g}",
-                    ha="center", fontsize=8)
-            ax.set(xlim=(-0.55, 3.6), ylim=(-0.49, 1.18),
-                   xticks=[0, 1, 2, 3], yticks=[0, 0.5, 1],
-                   title=f"Retain {retained:g} at 0 · move rest to {endpoint}")
-    axes[0, 0].legend(loc="upper right", frameon=False, fontsize=8)
-    for ax in axes[:, 0]:
-        ax.set_ylabel("Probability mass")
-    for ax in axes[-1]:
-        ax.set_xlabel("Position")
-    fig.savefig(Path(__file__).with_name("distribution-transport.svg"), metadata={"Date": None})
-    plt.close(fig)
+def wasserstein_example() -> None:
+    positions = np.array([0, 3])
+    target = np.array([1.0, 0.0])
+    prediction = np.array([0.5, 0.5])
+    # On the real line, W1 is the integral of the absolute CDF difference.
+    cdf_gap = np.abs(np.cumsum(target - prediction)[:-1])
+    wasserstein = cdf_gap @ np.diff(positions)
+    np.testing.assert_allclose(wasserstein, 1.5)
+    print(f"Wasserstein example: W1={wasserstein:g}")
 
 
 def preference_and_regularization() -> None:
@@ -210,5 +172,5 @@ if __name__ == "__main__":
     regression_comparison()
     classification_losses()
     distribution_comparison()
-    distribution_transport()
+    wasserstein_example()
     preference_and_regularization()
