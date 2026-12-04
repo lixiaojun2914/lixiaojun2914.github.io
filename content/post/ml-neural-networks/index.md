@@ -99,15 +99,19 @@ Z_2=HW_2^\mathsf T+b_2,\qquad P=\sigma(Z_2).
 
 以 \(N\) 个样本为例，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,1)\)。两组权重分别为 \(4\times2\) 和 \(1\times4\)。
 
-\(P\) 与 \(Z_2\) 同形状，都是 \(N\times1\) 的列矩阵。标签 \(Y\) 也按样本排列，取值为 \(0\) 或 \(1\)。沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，单样本损失与批次损失分别为
+\(P\) 与 \(Z_2\) 同形状，都是 \(N\times1\) 的列矩阵。标签 \(Y\) 也按样本排列，取值为 \(0\) 或 \(1\)。沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，单样本损失为
 
 \[
-\ell(p,y)=-y\log p-(1-y)\log(1-p),
-\qquad
-L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr).
+\ell(p,y)=-y\log p-(1-y)\log(1-p)
 \]
 
-这里 \(\odot\) 表示逐元素相乘。将 \(p=\sigma(z)\) 代入单样本损失后，若 \(y=1\)，则 \(\ell=\log(1+e^{-z})\)；若 \(y=0\)，则 \(\ell=\log(1+e^z)\)。实现中用 NumPy 的 \(\operatorname{logaddexp}\) 直接从 logits 计算相同的损失，避免对舍入为 \(0\) 或 \(1\) 的概率取对数。
+将批次中各样本的损失取平均，得到批次损失 \(L\)。式中 \(\odot\) 表示逐元素相乘。
+
+\[
+L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr)
+\]
+
+将 \(p=\sigma(z)\) 代入单样本损失后，若 \(y=1\)，则 \(\ell=\log(1+e^{-z})\)；若 \(y=0\)，则 \(\ell=\log(1+e^z)\)。实现中用 NumPy 的 \(\operatorname{logaddexp}\) 直接从 logits 计算相同的损失，避免对舍入为 \(0\) 或 \(1\) 的概率取对数。
 
 ~~~python
 def sigmoid(z):
