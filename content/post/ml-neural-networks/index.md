@@ -20,10 +20,10 @@ tags:
 标量方程 \(y=wx+b\) 将一个输入变成一个输出。输入为 \(d\) 维列向量时，一个输出就是各输入的加权和加偏置。若需要 \(m\) 个输出，就把 \(m\) 组权重按行排成矩阵。
 
 \[
-z=Wx+b,\qquad z_j=\sum_{k=1}^{d}W_{jk}x_k+b_j.
+z=Wx+b.
 \]
 
-\(W\) 有 \(m\) 行、\(d\) 列。第 \(j\) 行用于计算第 \(j\) 个输出，每个输出都可以使用全部输入特征，这就是「全连接」的含义。\(Wx+b\) 是仿射变换，若 \(b=0\)，才是线性变换。
+\(W\) 有 \(m\) 行、\(d\) 列。每一行用于计算对应的一个输出，每个输出都可以使用全部输入特征，这就是「全连接」的含义。\(Wx+b\) 是仿射变换，若 \(b=0\)，才是线性变换。
 
 NumPy 实现把一批样本按行存入 \(X\)，因此批量写法为 \(Z=XW^\mathsf T+b\)。若 \(X\) 的形状是 \((N,d)\)，则 \(W^\mathsf T\) 的形状为 \((d,m)\)，输出 \(Z\) 的形状为 \((N,m)\)。偏置 \(b\) 在加法时广播到每一行。
 
@@ -107,63 +107,48 @@ def forward(x, params):
     return z1, h, h @ w2.T + b2
 ~~~
 
-**先看单个样本。** 用 \(\ell\) 表示单样本损失，\(z_{1j}\) 表示第 \(j\) 个隐藏单元在激活前的值，\(h_j=\operatorname{ReLU}(z_{1j})\)。输出层只有一个单元，记其连接到第 \(j\) 个隐藏单元的权重为 \(w_{2j}\)。输出 logit 为 \(z_2=\sum_j w_{2j}h_j+b_2\)。
-
-沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，损失对 logit 的导数为 \(\partial\ell/\partial z_2=p-y\)。从输出层的加权和直接得到三个局部导数：
+**梯度采用分母布局。** 对列向量到列向量的映射 \(y=f(x)\)，本文记 \(D_x y=\partial y/\partial x\)，行对应输入，列对应输出，因此 \(dy=(D_x y)^\mathsf T dx\)。若 \(L\) 为标量损失，则 \(\nabla_x L\) 是与 \(x\) 同形状的列向量，链式法则写为
 
 \[
-\frac{\partial z_2}{\partial w_{2j}}=h_j,\qquad
-\frac{\partial z_2}{\partial b_2}=1,\qquad
-\frac{\partial z_2}{\partial h_j}=w_{2j}.
+\nabla_x L=(D_x y)\nabla_y L.
 \]
 
-将前两项分别乘以 \(\partial\ell/\partial z_2\)，得到输出层的参数梯度：
+对批量矩阵 \(A\)，梯度也与 \(A\) 同形状，由 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出。这里的 Frobenius 内积就是将两个矩阵逐元素相乘再求和。
+
+**先求输出层梯度。** 对 \(N\) 个样本的[二元交叉熵](/p/ml-loss-functions/)取平均，输出 logit 矩阵的梯度为
 
 \[
-\frac{\partial\ell}{\partial w_{2j}}=(p-y)h_j,
-\qquad
-\frac{\partial\ell}{\partial b_2}=p-y.
+G_2=\nabla_{Z_2}L=\frac{P-Y}{N}.
 \]
 
-接着沿隐藏单元向后算。记 \(r_j=\operatorname{ReLU}'(z_{1j})\)，正输入处取 \(1\)，负输入处取 \(0\)。零点不可导，代码取 \(0\)。把输出层和 ReLU 的局部导数依次相乘：
+先对前向式 \(Z_2=HW_2^\mathsf T+\mathbf 1_N b_2^\mathsf T\) 求微分。这里 \(\mathbf 1_N\) 是长度为 \(N\) 的全一列向量，表示每个样本加同一个偏置。
 
 \[
-\frac{\partial\ell}{\partial z_{1j}}
-=\frac{\partial\ell}{\partial z_2}
- \frac{\partial z_2}{\partial h_j}
- \frac{\partial h_j}{\partial z_{1j}}
-=(p-y)w_{2j}r_j.
+dZ_2=dH\,W_2^\mathsf T+H\,dW_2^\mathsf T+\mathbf 1_N\,db_2^\mathsf T.
 \]
 
-第一层第 \(j\) 个单元的预激活值为 \(z_{1j}=\sum_k W_{1,jk}x_k+b_{1j}\)。它对权重 \(W_{1,jk}\) 的局部导数是 \(x_k\)，对偏置 \(b_{1j}\) 的局部导数是 \(1\)。再乘上刚算出的 \(\partial\ell/\partial z_{1j}\)：
+将三项代入 \(dL=\langle G_2,dZ_2\rangle_F\)，就能分别读出与 \(dH\)、\(dW_2\)、\(db_2\) 对应的梯度。例如，权重项满足 \(\langle G_2,H\,dW_2^\mathsf T\rangle_F=\langle G_2^\mathsf T H,dW_2\rangle_F\)。因此
 
 \[
-\frac{\partial\ell}{\partial W_{1,jk}}=(p-y)w_{2j}r_jx_k,
-\qquad
-\frac{\partial\ell}{\partial b_{1j}}=(p-y)w_{2j}r_j.
-\]
-
-**再写成批量矩阵。** 对 \(N\) 个样本的损失取平均，记 \(G_2=(P-Y)/N\)。它是 \(N\times1\) 的矩阵，每行对应一个样本对输出 logit 的梯度。输出层权重梯度通过 \(G_2^\mathsf T H\) 汇总，偏置梯度通过求和汇总。这里 \(\mathbf 1_N\) 表示长度为 \(N\) 的全一列向量。
-
-\[
+\nabla_H L=G_2W_2,\qquad
 \nabla_{W_2}L=G_2^\mathsf T H,\qquad
 \nabla_{b_2}L=G_2^\mathsf T\mathbf 1_N.
 \]
 
-令 \(R\) 为与 \(Z_1\) 同形状的 ReLU 导数矩阵。\(G_2W_2\) 把每个样本的梯度传回四个隐藏单元，再与 \(R\) 逐元素相乘：
+**再经过 ReLU 传到第一层。** 令 \(R=\operatorname{ReLU}'(Z_1)\)，它与 \(Z_1\) 同形状。正输入处取 \(1\)，负输入处取 \(0\)。代码在不可导的零点也取 \(0\)。局部微分为 \(dH=R\odot dZ_1\)，所以将上游梯度与 \(R\) 逐元素相乘，就得到
 
 \[
-G_1=(G_2W_2)\odot R.
+G_1=\nabla_{Z_1}L=(G_2W_2)\odot R.
 \]
 
-最后，把每个隐藏单元的梯度与对应样本的输入相乘并求和，得到第一层的参数梯度：
+输入 \(X\) 固定。对 \(Z_1=XW_1^\mathsf T+\mathbf 1_N b_1^\mathsf T\) 求微分，再代入 \(dL=\langle G_1,dZ_1\rangle_F\)，与输出层同理得到
 
 \[
 \nabla_{W_1}L=G_1^\mathsf T X,\qquad
 \nabla_{b_1}L=G_1^\mathsf T\mathbf 1_N.
 \]
 
-下面的代码按同样的顺序计算。偏置梯度用沿样本轴求和实现。
+代码沿这条路径计算。对全一向量的乘法等价于沿样本轴求和，因此两个偏置梯度都可以直接用 NumPy 的求和计算。
 
 ~~~python
 def sigmoid(z):
@@ -255,10 +240,12 @@ print(u * v * sigmoid_v)       # SwiGLU
 
 ### 6.3 Softmax 与类别概率
 
-softmax 将一组互斥类别的得分转成概率。给定 \(K\) 个 logits，令 \(m=\max_j z_j\)，则
+Softmax 将一组互斥类别的得分转成概率。记整个得分向量为 \(\boldsymbol z\)，最大得分为 \(m=\max(\boldsymbol z)\)。先计算逐元素指数向量 \(\boldsymbol a\)，再除以所有分量之和：
 
 \[
-p_k=\frac{\exp(z_k-m)}{\sum_{j=1}^{K}\exp(z_j-m)}.
+\boldsymbol a=\exp(\boldsymbol z-m\mathbf 1),
+\qquad
+\boldsymbol p=\frac{\boldsymbol a}{\mathbf 1^\mathsf T\boldsymbol a}.
 \]
 
 分子和分母同乘常数不会改变结果。减去 \(m\) 可以避免大的正数取指数时溢出。得分 \((\ln2,\ln3,\ln5)\) 对应概率 \((0.2,0.3,0.5)\)，若真实类别为第二类，交叉熵就是 \(-\ln0.3\)。这里的归一化发生在同一个样本的类别轴上。
@@ -269,10 +256,10 @@ p_k=\frac{\exp(z_k-m)}{\sum_{j=1}^{K}\exp(z_j-m)}.
 
 ![输入分成恒等支路和变换支路，两条支路在加法节点合并](residual-block.svg)
 
-上支路直接传递输入，下支路学习改变量。若 \(F(x)=0\)，块就实现恒等映射。在恒等支路的情形，设 \(g=\nabla_y L\)，\(J_F(x)\) 是 \(F\) 对输入的雅可比矩阵，则
+上支路直接传递输入，下支路学习改变量。若 \(F(x)=0\)，块就实现恒等映射。在恒等支路的情形，设 \(g=\nabla_y L\)，\(D_x F\) 是 \(F\) 对输入的分母布局雅可比矩阵，则
 
 \[
-\nabla_x L=g+J_F(x)^\mathsf T g.
+\nabla_x L=(I+D_x F)g=g+(D_x F)g.
 \]
 
 第一项来自恒等支路，梯度可以直接传回。第二项来自变换支路。两项仍可能相互抵消，实际梯度大小取决于 \(F\) 和上游梯度。见 [ResNet 原论文](https://arxiv.org/abs/1512.03385)。
