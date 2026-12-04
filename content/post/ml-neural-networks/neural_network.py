@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 X = np.array([[0., 0.], [0., 1.], [1., 0.], [1., 1.]])
-Y = np.array([[0.], [1.], [1.], [0.]])
+Y = np.array([0, 1, 1, 0])
 BLUE, GREEN, GRAY = "#315dba", "#117765", "#65768b"
 
 
@@ -18,19 +18,26 @@ def sigmoid(z):
     return np.exp(-np.logaddexp(0, -z))
 
 
-class SigmoidWithBCE:
+def log_softmax(z):
+    shifted = z - z.max(axis=1, keepdims=True)
+    return shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
+
+
+class SoftmaxWithLoss:
     def __init__(self):
         self.p = None
         self.y = None
 
     def forward(self, z, y):
-        self.p = sigmoid(z)
+        log_p = log_softmax(z)
+        self.p = np.exp(log_p)
         self.y = y
-        signed = np.where(y == 1, -z, z)
-        return np.logaddexp(0, signed).mean()
+        return -log_p[np.arange(len(y)), y].mean()
 
     def backward(self):
-        return (self.p - self.y) / len(self.y)
+        grad = self.p.copy()
+        grad[np.arange(len(self.y)), self.y] -= 1
+        return grad / len(self.y)
 
 
 class Affine:
@@ -72,7 +79,7 @@ class Network:
         if nonlinear:
             self.layers.append(ReLU())
         self.layers.append(self.affine2)
-        self.output = SigmoidWithBCE()
+        self.output = SoftmaxWithLoss()
 
     def forward(self, x):
         for layer in self.layers:
@@ -80,7 +87,7 @@ class Network:
         return x
 
     def predict_proba(self, x):
-        return sigmoid(self.forward(x))
+        return np.exp(log_softmax(self.forward(x)))
 
     def loss(self, x, y):
         return self.output.forward(self.forward(x), y)
@@ -96,7 +103,7 @@ class Network:
 def init():
     rng = np.random.default_rng(42)
     return [rng.normal(0, 0.5, (4, 2)), np.full(4, 0.1),
-            rng.normal(0, 0.5, (1, 4)), np.zeros(1)]
+            rng.normal(0, 0.5, (2, 4)), np.zeros(2)]
 
 
 def check_gradients(params):
@@ -136,7 +143,7 @@ def save(fig, name):
 
 def xor_points(ax):
     for k, (color, marker) in enumerate(((BLUE, "o"), (GREEN, "s"))):
-        points = X[Y[:, 0] == k]
+        points = X[Y == k]
         ax.scatter(*points.T, c=color, marker=marker, edgecolors="white",
                    s=85, label=f"Class {k}", zorder=5)
     ax.set(xlabel=r"$x_1$", ylabel=r"$x_2$", xlim=(-0.25, 1.25),
@@ -145,7 +152,7 @@ def xor_points(ax):
 
 def feature_figure():
     mapped = np.column_stack((X, X[:, 0] * X[:, 1]))
-    np.testing.assert_array_equal(mapped @ [1, 1, -2] > 0.5, Y[:, 0])
+    np.testing.assert_array_equal(mapped @ [1, 1, -2] > 0.5, Y)
     fig = plt.figure(figsize=(8, 3.6), layout="constrained")
     ax = fig.add_subplot(121)
     xor_points(ax)
@@ -155,7 +162,7 @@ def feature_figure():
     a, b = np.meshgrid(np.linspace(-0.15, 1.15, 12), np.linspace(-0.15, 1.15, 12))
     ax.plot_surface(a, b, (a + b - 0.5) / 2, color=GRAY, alpha=0.24, shade=False)
     for k, (color, marker) in enumerate(((BLUE, "o"), (GREEN, "s"))):
-        ax.scatter(*mapped[Y[:, 0] == k].T, c=color, marker=marker, s=65, depthshade=False)
+        ax.scatter(*mapped[Y == k].T, c=color, marker=marker, s=65, depthshade=False)
     ax.set(xlabel=r"$u_1$", ylabel=r"$u_2$", zlabel=r"$u_3$", title="A separating plane",
            xticks=[0, 1], yticks=[0, 1], zticks=[0, 1])
     ax.view_init(elev=22, azim=-53)
@@ -168,15 +175,14 @@ def training_figure(runs):
     a, b = np.meshgrid(axis, axis)
     grid_points = np.column_stack((a.ravel(), b.ravel()))
     for ax, (name, nonlinear, params, history) in zip(axes[:2], runs):
-        prob = Network(params, nonlinear).predict_proba(grid_points)
-        prob = prob.reshape(a.shape)
+        prob = Network(params, nonlinear).predict_proba(grid_points)[:, 1].reshape(a.shape)
         ax.contourf(a, b, prob, levels=[0, .5, 1], colors=["#dbe8fa", "#d9f0e9"])
         if prob.min() < .5 < prob.max():
             ax.contour(a, b, prob, levels=[.5], colors=[GRAY])
         xor_points(ax)
         ax.set_title(name)
         axes[2].plot(history, label=name, color=GREEN if nonlinear else GRAY)
-    axes[2].set(title="Training loss", xlabel="Epoch", ylabel="Mean BCE", yscale="log")
+    axes[2].set(title="Training loss", xlabel="Epoch", ylabel="Mean cross-entropy", yscale="log")
     axes[2].legend(frameon=False, fontsize=8)
     save(fig, "xor-training.svg")
 
@@ -245,8 +251,8 @@ def main():
     for name, nonlinear in (("Affine only", False), ("With ReLU", True)):
         params, history = train(nonlinear)
         prob = Network(params, nonlinear).predict_proba(X)
-        correct = (prob >= .5) == Y
-        print(f"{name}: BCE={history[-1]:.6f}, correct={correct.sum()}/4, p={prob.ravel()}")
+        correct = prob.argmax(axis=1) == Y
+        print(f"{name}: CE={history[-1]:.6f}, correct={correct.sum()}/4, p(class 1)={prob[:, 1]}")
         assert bool(correct.all()) == nonlinear
         runs.append((name, nonlinear, params, history))
     feature_figure()

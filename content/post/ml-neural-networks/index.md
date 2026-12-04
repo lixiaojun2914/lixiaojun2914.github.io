@@ -60,7 +60,7 @@ np.testing.assert_array_equal(X @ W.T + b, X_aug @ W_aug.T)
 W_2(W_1x+b_1)+b_2=(W_2W_1)x+W_2b_1+b_2.
 \]
 
-因此，继续增加仿射层，模型仍只有一次仿射变换的表达能力。对于输出一个实数得分、以零为分类阈值的模型，二维决策边界至多是一条直线。
+因此，继续增加仿射层，模型仍只有一次仿射变换的表达能力。二分类时，若两个类别的得分都是输入的仿射函数，比较两个得分等价于判断其差的符号，二维决策边界至多是一条直线。
 
 XOR 的输入是 \((0,0),(0,1),(1,0),(1,1)\)。两个坐标相同时类别为 \(0\)，不同时为 \(1\)。两类各自连接起来的线段在正方形中心相交，因而找不到一条直线将两类完全分开。
 
@@ -70,28 +70,28 @@ XOR 的输入是 \((0,0),(0,1),(1,0),(1,1)\)。两个坐标相同时类别为 \(
 
 神经网络可以用可学习的权重和非线性激活构造特征。本文选用 ReLU，即 \(\phi(z)=\max(0,z)\)。把它插在两个仿射层之间，整个模型就具有非线性的表达能力。
 
-用两个 ReLU 单元就能手算一个 XOR 分类器。先令 \(s=x_1+x_2\)，再计算两个隐藏特征和输出得分：
+用两个 ReLU 单元就能手算一个 XOR 分类器。先令 \(s=x_1+x_2\)，再计算两个隐藏特征和正、负类的得分差。
 
 \[
 h_1=\operatorname{ReLU}(s),\qquad
 h_2=\operatorname{ReLU}(s-1),\qquad
-z_2=h_1-2h_2-\tfrac12.
+r=h_1-2h_2-\tfrac12.
 \]
 
-| 输入 \((x_1,x_2)\) | 两个隐藏特征 \((h_1,h_2)\) | 输出得分 \(z_2\) | 预测类别 |
+| 输入 \((x_1,x_2)\) | 两个隐藏特征 \((h_1,h_2)\) | 得分差 \(r\) | 预测类别 |
 | --- | --- | ---: | ---: |
 | \((0,0)\) | \((0,0)\) | \(-0.5\) | 0 |
 | \((0,1)\) | \((1,0)\) | \(0.5\) | 1 |
 | \((1,0)\) | \((1,0)\) | \(0.5\) | 1 |
 | \((1,1)\) | \((2,1)\) | \(-0.5\) | 0 |
 
-以 \(z_2=0\) 为阈值即可分对四个点。第二个隐藏单元只有在 \(s\) 大于 \(1\) 时才产生正输出，因此最后一层可以把 \((1,1)\) 的得分拉回阈值以下。这个例子中的权重由我们指定。接下来的实验会从随机权重出发，让 SGD 学习一个同样能分开四点的网络。
+令负类得分为 \(0\)、正类得分为 \(r\)，选择得分较高的类别即可分对四个点。第二个隐藏单元只有在 \(s\) 大于 \(1\) 时才产生正输出，因此最后一层可以把 \((1,1)\) 的得分拉回阈值以下。这个例子中的权重由我们指定。接下来的实验会从随机权重出发，让 SGD 学习一个同样能分开四点的网络。
 
 ## 四、用 NumPy 实现三层网络
 
 ### 4.1 前向传播与损失
 
-按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层使用 ReLU，输出层为每个样本产生一个 logit，组成矩阵 \(Z_2\)。网络的前向传播在此结束，训练时将 \(Z_2\) 直接交给损失函数。
+按输入层、隐藏层和输出层计，本文使用 \(2\to4\to2\) 网络。隐藏层使用 ReLU，输出层为负类（类别 \(0\)）和正类（类别 \(1\)）各产生一个 logit。训练时将输出矩阵 \(Z_2\) 直接交给 softmax 交叉熵。
 
 \[
 Z_1=XW_1^\mathsf T+b_1,\qquad
@@ -99,21 +99,19 @@ H=\operatorname{ReLU}(Z_1),\qquad
 Z_2=HW_2^\mathsf T+b_2
 \]
 
-以 \(N\) 个样本为例，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,1)\)。两组权重分别为 \(4\times2\) 和 \(1\times4\)。
+对 \(N\) 个样本，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,2)\)，两组权重的形状分别为 \((4,2)\) 和 \((2,4)\)。扩展到 \(C\) 个互斥类别时，输出层改为 \(C\) 个 logit，损失与反向传播的计算方式相同。
 
-标签矩阵 \(Y\) 与 \(Z_2\) 同形状，元素为 \(0\) 或 \(1\)。对单个 logit \(z\) 和标签 \(y\)，将[第一篇的二元交叉熵](/p/ml-loss-functions/)写成等价的 logit 形式。记 \(\operatorname{softplus}(t)=\log(1+e^t)\)，则
-
-\[
-\ell(z,y)=\operatorname{softplus}\bigl((1-2y)z\bigr)
-\]
-
-当 \(y=1\) 时，softplus 的输入为 \(-z\)；当 \(y=0\) 时，输入为 \(z\)。在批次上逐元素计算并取平均，其中 \(\odot\) 表示逐元素相乘。
+对单个样本，记 \(\boldsymbol z\) 为 logit 列向量，\(\boldsymbol y\) 为独热标签列向量。交叉熵取真实类别的负对数概率。将 \(\boldsymbol p=\operatorname{softmax}(\boldsymbol z)\) 代入，得到直接以 logits 表示的损失。
 
 \[
-L=\operatorname{mean}\Bigl(\operatorname{softplus}\bigl((1-2Y)\odot Z_2\bigr)\Bigr)
+\ell(\boldsymbol z,\boldsymbol y)
+=\log\bigl(\mathbf 1^\mathsf T\exp(\boldsymbol z)\bigr)
+-\boldsymbol y^\mathsf T\boldsymbol z
 \]
 
-代码用 NumPy 的 `np.where` 根据标签选择符号，再用 `np.logaddexp(0, signed)` 稳定地计算 softplus。预测接口通过对 logits 应用 sigmoid 来返回正类概率。
+这里的指数运算逐元素进行，\(\mathbf 1\) 为与类别数等长的全一列向量。对批次中的每个样本按行计算，得到损失向量 \(\boldsymbol\ell\)，批次损失为 \(L=\operatorname{mean}(\boldsymbol\ell)\)。
+
+代码先对每行 logits 减去该行最大值，再计算对数概率。标签用整数类别编号存储，直接取每行对应类别的负对数概率。Softmax 保持各类别得分的顺序，因此最大概率与最大 logit 指向同一类别。
 
 ### 4.2 梯度记号与链式法则
 
@@ -127,42 +125,43 @@ L=\operatorname{mean}\Bigl(\operatorname{softplus}\bigl((1-2Y)\odot Z_2\bigr)\Bi
 
 每种运算用一个类实现。`forward` 计算输出，并保存当前批次反向传播需要的值。`backward` 用这些值计算损失对运算输入的梯度，再将梯度传给上一层。有参数的仿射层还会保存权重与偏置的梯度。
 
-### 4.3 Sigmoid 与二元交叉熵的反向计算
+### 4.3 Softmax 交叉熵的反向计算
 
-softplus 的导数是 sigmoid。对单样本损失应用链式法则，并利用 \(y\) 只能取 \(0\) 或 \(1\)，得到
+对单个样本，第一项 \(\log(\mathbf 1^\mathsf T\exp(\boldsymbol z))\) 的梯度是 \(\operatorname{softmax}(\boldsymbol z)\)，因为求导后分子为逐元素指数，分母为这些指数的和。第二项 \(-\boldsymbol y^\mathsf T\boldsymbol z\) 的梯度是 \(-\boldsymbol y\)。因此
 
 \[
-\frac{\partial\ell}{\partial z}
-=(1-2y)\,\sigma\bigl((1-2y)z\bigr)
-=\sigma(z)-y
+\nabla_{\boldsymbol z}\ell=\boldsymbol p-\boldsymbol y
 \]
 
-记 \(P=\sigma(Z_2)\)。计入批次平均的系数后，传给输出层的梯度为
+记 \(P\) 为对 \(Z_2\) 逐行做 softmax 得到的概率矩阵，\(Y\) 为各样本的独热标签按行组成的矩阵，两者都与 \(Z_2\) 同形状。计入批次平均后，传给输出层的梯度为
 
 \[
 G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
 \]
 
-`SigmoidWithBCE.forward` 从 logits 计算并返回批次损失，同时缓存 `backward` 所需的 \(P\) 和 \(Y\)。
+`SoftmaxWithLoss.forward` 从 logits 计算批次损失，并缓存概率和类别编号。反向计算时，逐行在真实类别的位置减 \(1\)，等价于减去独热标签矩阵。
 
 ~~~python
-def sigmoid(z):
-    return np.exp(-np.logaddexp(0, -z))
+def log_softmax(z):
+    shifted = z - z.max(axis=1, keepdims=True)
+    return shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
 
 
-class SigmoidWithBCE:
+class SoftmaxWithLoss:
     def __init__(self):
         self.p = None
         self.y = None
 
     def forward(self, z, y):
-        self.p = sigmoid(z)
+        log_p = log_softmax(z)
+        self.p = np.exp(log_p)
         self.y = y
-        signed = np.where(y == 1, -z, z)
-        return np.logaddexp(0, signed).mean()
+        return -log_p[np.arange(len(y)), y].mean()
 
     def backward(self):
-        return (self.p - self.y) / len(self.y)
+        grad = self.p.copy()
+        grad[np.arange(len(self.y)), self.y] -= 1
+        return grad / len(self.y)
 ~~~
 
 ### 4.4 仿射变换的反向计算
@@ -227,7 +226,7 @@ class ReLU:
 
 ### 4.6 组装网络
 
-网络按顺序调用各层的 `forward` 得到 logits。预测时，`predict_proba` 对 logits 应用 sigmoid。训练时，`gradients` 先调用 `loss` 计算当前批次的损失并保存前向值，再从损失层开始，按相反顺序调用各层的 `backward`。
+网络按顺序调用各层的 `forward` 得到 logits。预测时，`predict_proba` 对每个样本的 logits 沿类别轴应用 softmax。训练时，`gradients` 先调用 `loss` 计算当前批次的损失并保存前向值，再从损失层开始，按相反顺序调用各层的 `backward`。
 
 ~~~python
 class Network:
@@ -239,7 +238,7 @@ class Network:
         if nonlinear:
             self.layers.append(ReLU())
         self.layers.append(self.affine2)
-        self.output = SigmoidWithBCE()
+        self.output = SoftmaxWithLoss()
 
     def forward(self, x):
         for layer in self.layers:
@@ -247,7 +246,7 @@ class Network:
         return x
 
     def predict_proba(self, x):
-        return sigmoid(self.forward(x))
+        return np.exp(log_softmax(self.forward(x)))
 
     def loss(self, x, y):
         return self.output.forward(self.forward(x), y)
@@ -275,14 +274,14 @@ for _ in range(3000):
             param -= 0.05 * grad
 ~~~
 
-| 隐藏层 | 最终平均二元交叉熵 | 正确分类数 |
+| 隐藏层 | 最终平均交叉熵 | 正确分类数 |
 | --- | ---: | ---: |
-| 仅仿射变换 | 0.693147 | 2/4 |
-| ReLU | 0.003768 | 4/4 |
+| 仅仿射变换 | 0.693151 | 2/4 |
+| ReLU | 0.001609 | 4/4 |
 
 ![两种模型的分类区域和训练损失。带 ReLU 的模型在四个点上均预测正确](xor-training.svg)
 
-蓝、绿背景是模型预测的类别，圆点和方点是真实类别。带 ReLU 的模型中，对角线上的同类点落在同色区域，分界线已不局限于一条直线。右图是每轮结束后在四个点上计算的平均损失。\(2/4\) 是这次运行的结果，线性不可分保证的是任何仿射判别边界都无法四点全对。这四个点检验的是拟合能力。
+蓝、绿背景分别表示预测为类别 \(0\) 和 \(1\) 的区域，圆点和方点表示真实类别。仅仿射的模型把四个点都判为类别 \(1\)，因此分对两个点。带 ReLU 的模型将对角线上的两个 \(0\) 类样本划入同一片区域，两个 \(1\) 类样本落在其两侧。右图是每轮结束后在四个点上计算的平均交叉熵。这四个点检验的是模型对训练数据的拟合能力。
 
 ## 六、常用激活函数、门控与输出变换
 
