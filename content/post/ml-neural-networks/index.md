@@ -107,21 +107,63 @@ def forward(x, params):
     return z1, h, h @ w2.T + b2
 ~~~
 
-沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，单样本损失对输出 logit 的导数是 \(p-y\)。先只看第 \(j\) 个隐藏单元。它的输出乘以 \(W_{2,1j}\) 后进入 logit，因此上游梯度先乘以这条连接的权重，再乘以 ReLU 的局部导数。若该单元的输入 \(z_{1j}\) 为正，梯度继续传回第一层。若为负，这条路径的梯度为零。代码在零点也取 \(0\)。
+**先看单个样本。** 用 \(\ell\) 表示单样本损失，\(z_{1j}\) 表示第 \(j\) 个隐藏单元在激活前的值，\(h_j=\operatorname{ReLU}(z_{1j})\)。输出层只有一个单元，记其连接到第 \(j\) 个隐藏单元的权重为 \(w_{2j}\)。输出 logit 为 \(z_2=\sum_j w_{2j}h_j+b_2\)。
 
-批次取平均后记 \(G_2=(P-Y)/N\)。把上述计算扩展到所有样本和隐藏单元，便得到下面的矩阵形式。这里 \(\mathbf 1_N\) 为长度 \(N\) 的全一列向量，\(\odot\) 表示逐元素乘法。
+沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，损失对 logit 的导数为 \(\partial\ell/\partial z_2=p-y\)。从输出层的加权和直接得到三个局部导数：
 
 \[
-\begin{aligned}
-\nabla_{W_2}L &= G_2^\mathsf T H, &
-\nabla_{b_2}L &= G_2^\mathsf T\mathbf 1_N,\\
-G_1 &= (G_2W_2)\odot\mathbf 1_{\{Z_1>0\}},\\
-\nabla_{W_1}L &= G_1^\mathsf T X, &
-\nabla_{b_1}L &= G_1^\mathsf T\mathbf 1_N.
-\end{aligned}
+\frac{\partial z_2}{\partial w_{2j}}=h_j,\qquad
+\frac{\partial z_2}{\partial b_2}=1,\qquad
+\frac{\partial z_2}{\partial h_j}=w_{2j}.
 \]
 
-\(G_2W_2\) 对应乘连接权重的步骤，后面的逐元素乘法对应 ReLU 的局部导数。代码中的 sigmoid 使用数值稳定的写法。
+将前两项分别乘以 \(\partial\ell/\partial z_2\)，得到输出层的参数梯度：
+
+\[
+\frac{\partial\ell}{\partial w_{2j}}=(p-y)h_j,
+\qquad
+\frac{\partial\ell}{\partial b_2}=p-y.
+\]
+
+接着沿隐藏单元向后算。记 \(r_j=\operatorname{ReLU}'(z_{1j})\)，正输入处取 \(1\)，负输入处取 \(0\)。零点不可导，代码取 \(0\)。把输出层和 ReLU 的局部导数依次相乘：
+
+\[
+\frac{\partial\ell}{\partial z_{1j}}
+=\frac{\partial\ell}{\partial z_2}
+ \frac{\partial z_2}{\partial h_j}
+ \frac{\partial h_j}{\partial z_{1j}}
+=(p-y)w_{2j}r_j.
+\]
+
+第一层第 \(j\) 个单元的预激活值为 \(z_{1j}=\sum_k W_{1,jk}x_k+b_{1j}\)。它对权重 \(W_{1,jk}\) 的局部导数是 \(x_k\)，对偏置 \(b_{1j}\) 的局部导数是 \(1\)。再乘上刚算出的 \(\partial\ell/\partial z_{1j}\)：
+
+\[
+\frac{\partial\ell}{\partial W_{1,jk}}=(p-y)w_{2j}r_jx_k,
+\qquad
+\frac{\partial\ell}{\partial b_{1j}}=(p-y)w_{2j}r_j.
+\]
+
+**再写成批量矩阵。** 对 \(N\) 个样本的损失取平均，记 \(G_2=(P-Y)/N\)。它是 \(N\times1\) 的矩阵，每行对应一个样本对输出 logit 的梯度。输出层权重梯度通过 \(G_2^\mathsf T H\) 汇总，偏置梯度通过求和汇总。这里 \(\mathbf 1_N\) 表示长度为 \(N\) 的全一列向量。
+
+\[
+\nabla_{W_2}L=G_2^\mathsf T H,\qquad
+\nabla_{b_2}L=G_2^\mathsf T\mathbf 1_N.
+\]
+
+令 \(R\) 为与 \(Z_1\) 同形状的 ReLU 导数矩阵。\(G_2W_2\) 把每个样本的梯度传回四个隐藏单元，再与 \(R\) 逐元素相乘：
+
+\[
+G_1=(G_2W_2)\odot R.
+\]
+
+最后，把每个隐藏单元的梯度与对应样本的输入相乘并求和，得到第一层的参数梯度：
+
+\[
+\nabla_{W_1}L=G_1^\mathsf T X,\qquad
+\nabla_{b_1}L=G_1^\mathsf T\mathbf 1_N.
+\]
+
+下面的代码按同样的顺序计算。偏置梯度用沿样本轴求和实现。
 
 ~~~python
 def sigmoid(z):
