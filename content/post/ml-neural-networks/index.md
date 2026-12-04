@@ -213,7 +213,28 @@ class SoftmaxWithLoss:
 dZ=dA\,W^\mathsf T+A\,dW^\mathsf T+\mathbf 1_N\,db^\mathsf T
 \]
 
-设传入的梯度为 \(G=\nabla_Z L\)。把上式代入 \(dL=\langle G,dZ\rangle_F\)，从 \(dA\)、\(dW\) 和 \(db\) 三项分别读出梯度。例如，权重项可写为 \(\langle G,A\,dW^\mathsf T\rangle_F=\langle G^\mathsf T A,dW\rangle_F\)。
+设传入的梯度为 \(G=\nabla_Z L\)，则 \(dL=\langle G,dZ\rangle_F\)。要从这个式子读出梯度，可以先把 Frobenius 内积写成迹。对同形状的实矩阵 \(U,V\)，矩阵 \(U^\mathsf T V\) 的第 \(j\) 个对角元素是第 \(j\) 列的内积，把对角元素相加便得到
+
+\[
+\langle U,V\rangle_F
+=\operatorname{tr}(U^\mathsf T V)
+=\sum_{i,j} U_{ij}V_{ij}
+\]
+
+迹具有循环性。只要两个乘积都有定义且为方阵，就有 \(\operatorname{tr}(M_1M_2)=\operatorname{tr}(M_2M_1)\)，因为两边相加的是同一组乘积。把连续的因子视为一组，就可以在迹内把末尾的因子移到开头，例如 \(\operatorname{tr}(M_1M_2M_3)=\operatorname{tr}(M_3M_1M_2)\)。
+
+先看 \(dZ\) 中含 \(dW\) 的一项。写成迹后，将末尾的 \(dW^\mathsf T\) 移到开头。
+
+\[
+\begin{aligned}
+\langle G,A\,dW^\mathsf T\rangle_F
+&=\operatorname{tr}(G^\mathsf T A\,dW^\mathsf T)\\
+&=\operatorname{tr}(dW^\mathsf T G^\mathsf T A)\\
+&=\langle dW,G^\mathsf T A\rangle_F
+\end{aligned}
+\]
+
+内积对称，所以与 \(dW\) 配对的 \(G^\mathsf T A\) 就是权重梯度。整理输入项时，用同样的方法把 \(\operatorname{tr}(G^\mathsf T dA\,W^\mathsf T)\) 写成 \(\operatorname{tr}((GW)^\mathsf T dA)\)，就能读出输入梯度。偏置项中，每个样本的同一输出分量都加上同一个 \(db\)，因此沿样本轴累加上游梯度。
 
 \[
 \nabla_A L=GW,\qquad
@@ -221,7 +242,7 @@ dZ=dA\,W^\mathsf T+A\,dW^\mathsf T+\mathbf 1_N\,db^\mathsf T
 \nabla_b L=G^\mathsf T\mathbf 1_N
 \]
 
-偏置梯度沿样本轴求和。`backward` 把参数梯度保存到 `dw` 和 `db`，并返回输入梯度。
+`backward` 把参数梯度保存到 `dw` 和 `db`，并返回输入梯度。
 
 ~~~python
 class Affine:
