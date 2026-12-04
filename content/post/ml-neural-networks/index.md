@@ -89,6 +89,8 @@ z_2=h_1-2h_2-\tfrac12.
 
 ## 四、用 NumPy 实现三层网络
 
+### 4.1 前向传播与损失
+
 按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层的四个输出经过 ReLU，最后一层为每个样本输出一个 logit \(Z_2\)，sigmoid 将其转换为正类概率 \(P\)。
 
 \[
@@ -134,59 +136,95 @@ def loss(z, y):
 
 前向传播返回 logits 和概率。损失函数用 logits，预测类别和下面的梯度计算用概率。
 
-**梯度采用分母布局。** 对列向量到列向量的映射 \(y=f(x)\)，本文记 \(D_x y=\partial y/\partial x\)，行对应输入，列对应输出，因此 \(dy=(D_x y)^\mathsf T dx\)。若 \(L\) 为标量损失，则 \(\nabla_x L\) 是与 \(x\) 同形状的列向量，链式法则写为
+### 4.2 梯度记号与链式法则
+
+对列向量到列向量的映射 \(y=f(x)\)，本文采用分母布局，记 \(D_x y=\partial y/\partial x\)。矩阵的行对应输入，列对应输出，因此 \(dy=(D_x y)^\mathsf T dx\)。若 \(L\) 为标量损失，链式法则为
 
 \[
-\nabla_x L=(D_x y)\nabla_y L.
+\nabla_x L=(D_x y)\nabla_y L
 \]
 
-对批量矩阵 \(A\)，梯度也与 \(A\) 同形状，由 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出。这里的 Frobenius 内积就是将两个矩阵逐元素相乘再求和。
+对批量矩阵 \(A\)，用 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出与 \(A\) 同形状的梯度。这里的 Frobenius 内积将两个矩阵逐元素相乘再求和。
 
-**先求输出层梯度。** 单样本二元交叉熵对 logit 的导数为 \(p-y\)。对批次取平均后，输出 logit 矩阵的梯度为
+每个反向函数负责一次前向运算。它使用前向保存的值，把收到的梯度传给该运算的输入。仿射变换还返回权重与偏置的梯度。
+
+### 4.3 Sigmoid 与二元交叉熵的反向计算
+
+对单个样本，先分别求损失对概率的导数、概率对 logit 的导数。
 
 \[
-G_2=\nabla_{Z_2}L=\frac{P-Y}{N}.
+\frac{\partial\ell}{\partial p}=\frac{p-y}{p(1-p)},
+\qquad
+\frac{dp}{dz}=p(1-p)
 \]
 
-先对前向式 \(Z_2=HW_2^\mathsf T+\mathbf 1_N b_2^\mathsf T\) 求微分。这里 \(\mathbf 1_N\) 是长度为 \(N\) 的全一列向量，表示每个样本加同一个偏置。
+将两者相乘得到 \(\partial\ell/\partial z=p-y\)。对批次取平均后，传给输出层的梯度为
 
 \[
-dZ_2=dH\,W_2^\mathsf T+H\,dW_2^\mathsf T+\mathbf 1_N\,db_2^\mathsf T.
+G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
 \]
 
-将三项代入 \(dL=\langle G_2,dZ_2\rangle_F\)，就能分别读出与 \(dH\)、\(dW_2\)、\(db_2\) 对应的梯度。例如，权重项满足 \(\langle G_2,H\,dW_2^\mathsf T\rangle_F=\langle G_2^\mathsf T H,dW_2\rangle_F\)。因此
+~~~python
+def sigmoid_bce_backward(p, y):
+    return (p - y) / len(y)
+~~~
+
+### 4.4 仿射变换的反向计算
+
+两层仿射变换用同一个函数。以 \(A\) 表示这一层的输入，输出为 \(Z=AW^\mathsf T+\mathbf 1_N b^\mathsf T\)。其中 \(\mathbf 1_N\) 是长度为 \(N\) 的全一列向量，使同一个偏置加到每个样本上。对前向式求微分，得到
 
 \[
-\nabla_H L=G_2W_2,\qquad
-\nabla_{W_2}L=G_2^\mathsf T H,\qquad
-\nabla_{b_2}L=G_2^\mathsf T\mathbf 1_N.
+dZ=dA\,W^\mathsf T+A\,dW^\mathsf T+\mathbf 1_N\,db^\mathsf T
 \]
 
-**再经过 ReLU 传到第一层。** 令 \(R=\operatorname{ReLU}'(Z_1)\)，它与 \(Z_1\) 同形状。正输入处取 \(1\)，负输入处取 \(0\)。代码在不可导的零点也取 \(0\)。局部微分为 \(dH=R\odot dZ_1\)，所以将上游梯度与 \(R\) 逐元素相乘，就得到
+设传入的梯度为 \(G=\nabla_Z L\)。把上式代入 \(dL=\langle G,dZ\rangle_F\)，从 \(dA\)、\(dW\) 和 \(db\) 三项分别读出梯度。例如，权重项可写为 \(\langle G,A\,dW^\mathsf T\rangle_F=\langle G^\mathsf T A,dW\rangle_F\)。
 
 \[
-G_1=\nabla_{Z_1}L=(G_2W_2)\odot R.
+\nabla_A L=GW,\qquad
+\nabla_W L=G^\mathsf T A,\qquad
+\nabla_b L=G^\mathsf T\mathbf 1_N
 \]
 
-输入 \(X\) 固定。对 \(Z_1=XW_1^\mathsf T+\mathbf 1_N b_1^\mathsf T\) 求微分，再代入 \(dL=\langle G_1,dZ_1\rangle_F\)，与输出层同理得到
+偏置梯度沿样本轴求和即可得到。
+
+~~~python
+def affine_backward(grad_z, a, w):
+    grad_a = grad_z @ w
+    grad_w = grad_z.T @ a
+    grad_b = grad_z.sum(axis=0)
+    return grad_a, grad_w, grad_b
+~~~
+
+### 4.5 ReLU 的反向计算
+
+令 \(R\) 为 ReLU 的逐元素导数。正输入处取 \(1\)，负输入处取 \(0\)，实现中在不可导的零点也取 \(0\)。由局部微分 \(dH=R\odot dZ_1\) 可知，将收到的梯度与 \(R\) 逐元素相乘，就得到激活前的梯度。
 
 \[
-\nabla_{W_1}L=G_1^\mathsf T X,\qquad
-\nabla_{b_1}L=G_1^\mathsf T\mathbf 1_N.
+G_1=\nabla_{Z_1} L=\nabla_H L\odot R
 \]
 
-代码沿这条路径计算。对全一向量的乘法等价于沿样本轴求和，因此两个偏置梯度都可以直接用 NumPy 的求和计算。
+~~~python
+def relu_backward(grad_h, z):
+    return grad_h * (z > 0)
+~~~
+
+### 4.6 串联反向函数
+
+先从损失得到 \(G_2\)，再依次经过输出层的仿射变换、ReLU 和第一层的仿射变换。此处只更新权重和偏置，因此第一层返回的输入梯度用下划线接收。
 
 ~~~python
 def gradients(x, y, params):
-    _, _, w2, _ = params
+    w1, _, w2, _ = params
     z1, h, _, p = forward(x, params)
-    g2 = (p - y) / len(x)
-    g1 = (g2 @ w2) * (z1 > 0)
-    return g1.T @ x, g1.sum(axis=0), g2.T @ h, g2.sum(axis=0)
+
+    g2 = sigmoid_bce_backward(p, y)
+    grad_h, dw2, db2 = affine_backward(g2, h, w2)
+    g1 = relu_backward(grad_h, z1)
+    _, dw1, db1 = affine_backward(g1, x, w1)
+    return dw1, db1, dw2, db2
 ~~~
 
-完整脚本用中心有限差分核对每个参数的梯度。核对在没有碰到 ReLU 折点的初始化处进行。
+两个仿射层的调用方式相同。输出层传入隐藏层激活 \(H\)，第一层传入样本矩阵 \(X\)。完整脚本在避开 ReLU 折点的初始化处，用中心有限差分核对各参数的梯度。
 
 ## 五、用 SGD 拟合 XOR
 

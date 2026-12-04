@@ -31,14 +31,30 @@ def loss(z, y):
     return np.logaddexp(0, signed).mean()
 
 
+def sigmoid_bce_backward(p, y):
+    return (p - y) / len(y)
+
+
+def affine_backward(grad_z, a, w):
+    grad_a = grad_z @ w
+    grad_w = grad_z.T @ a
+    grad_b = grad_z.sum(axis=0)
+    return grad_a, grad_w, grad_b
+
+
+def relu_backward(grad_h, z):
+    return grad_h * (z > 0)
+
+
 def gradients(x, y, params, nonlinear):
-    _, _, w2, _ = params
+    w1, _, w2, _ = params
     z1, h, _, p = forward(x, params, nonlinear)
-    g2 = (p - y) / len(x)
-    g1 = g2 @ w2
-    if nonlinear:
-        g1 *= z1 > 0
-    return g1.T @ x, g1.sum(axis=0), g2.T @ h, g2.sum(axis=0)
+
+    g2 = sigmoid_bce_backward(p, y)
+    grad_h, dw2, db2 = affine_backward(g2, h, w2)
+    g1 = relu_backward(grad_h, z1) if nonlinear else grad_h
+    _, dw1, db1 = affine_backward(g1, x, w1)
+    return dw1, db1, dw2, db2
 
 
 def init():
