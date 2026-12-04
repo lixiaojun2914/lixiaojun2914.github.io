@@ -1,4 +1,4 @@
-"""Train two XOR models and generate the figures on a CPU."""
+"""Train two five-class models and generate the figures on a CPU."""
 from math import erf
 from pathlib import Path
 
@@ -6,47 +6,54 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
-X = np.array([[0., 0.], [0., 1.], [1., 0.], [1., 1.]])
-Y = np.array([0, 1, 1, 0])
+XOR_X = np.array([[0., 0.], [0., 1.], [1., 0.], [1., 1.]])
+XOR_Y = np.array([0, 1, 1, 0])
+WIDTHS = (2, 24, 16, 5)
 BLUE, GREEN, GRAY = "#315dba", "#117765", "#65768b"
+CLASS_COLORS = (BLUE, GREEN, "#ad671c", "#ad466c", "#6658a7")
+CLASS_FILLS = ("#dbe8fa", "#d9f0e9", "#f8e6cd", "#f7dce7", "#eae3fa")
 
 
 def sigmoid(z):
     return np.exp(-np.logaddexp(0, -z))
 
 
-class LogSoftmax:
+def softmax(x):
+    shifted = x - np.max(x, axis=-1, keepdims=True)
+    exp_x = np.exp(shifted)
+    return exp_x / np.sum(exp_x, axis=-1, keepdims=True)
+
+
+def cross_entropy_error(x, y):
+    shifted = x - np.max(x, axis=1, keepdims=True)
+    true_class = np.argmax(y, axis=1)
+    true_score = shifted[np.arange(y.shape[0]), true_class]
+    return (np.logaddexp.reduce(shifted, axis=1) - true_score).mean()
+
+
+def one_hot(y, class_num):
+    return np.eye(class_num)[y]
+
+
+class SoftmaxWithLoss:
     def __init__(self):
+        self.loss = None
         self.p = None
-
-    def forward(self, z):
-        shifted = z - z.max(axis=1, keepdims=True)
-        log_p = shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
-        self.p = np.exp(log_p)
-        return log_p
-
-    def backward(self, dout):
-        return dout - self.p * dout.sum(axis=1, keepdims=True)
-
-
-class CrossEntropy:
-    def __init__(self):
-        self.log_p = None
         self.y = None
 
-    def forward(self, log_p, y):
-        self.log_p = log_p
+    def forward(self, x, y):
         self.y = y
-        return -log_p[np.arange(len(y)), y].mean()
+        self.p = softmax(x)
+        self.loss = cross_entropy_error(x, y)
+        return self.loss
 
-    def backward(self):
-        n = len(self.y)
-        grad = np.zeros_like(self.log_p)
-        grad[np.arange(n), self.y] = -1 / n
-        return grad
+    def backward(self, dout=1):
+        batch_size = self.y.shape[0]
+        return dout * (self.p - self.y) / batch_size
 
 
 class Affine:
@@ -81,15 +88,14 @@ class ReLU:
 
 class Network:
     def __init__(self, params, nonlinear=True):
-        w1, b1, w2, b2 = params
-        self.affine1 = Affine(w1, b1)
-        self.affine2 = Affine(w2, b2)
-        self.layers = [self.affine1]
-        if nonlinear:
-            self.layers.append(ReLU())
-        self.layers.append(self.affine2)
-        self.log_softmax = LogSoftmax()
-        self.criterion = CrossEntropy()
+        self.affine_layers = [Affine(w, b) for w, b in zip(params[::2], params[1::2])]
+        self.layers = []
+        for layer in self.affine_layers[:-1]:
+            self.layers.append(layer)
+            if nonlinear:
+                self.layers.append(ReLU())
+        self.layers.append(self.affine_layers[-1])
+        self.last_layer = SoftmaxWithLoss()
 
     def forward(self, x):
         for layer in self.layers:
@@ -97,56 +103,69 @@ class Network:
         return x
 
     def predict_proba(self, x):
-        log_p = self.log_softmax.forward(self.forward(x))
-        return np.exp(log_p)
+        return softmax(self.forward(x))
 
     def loss(self, x, y):
-        logits = self.forward(x)
-        log_p = self.log_softmax.forward(logits)
-        return self.criterion.forward(log_p, y)
+        return self.last_layer.forward(self.forward(x), y)
 
     def gradients(self, x, y):
         self.loss(x, y)
-        dout = self.criterion.backward()
-        dout = self.log_softmax.backward(dout)
+        dout = self.last_layer.backward()
         for layer in reversed(self.layers):
             dout = layer.backward(dout)
-        return self.affine1.dw, self.affine1.db, self.affine2.dw, self.affine2.db
+        grads = []
+        for layer in self.affine_layers:
+            grads.extend((layer.dw, layer.db))
+        return grads
 
 
 def init():
     rng = np.random.default_rng(42)
-    return [rng.normal(0, 0.5, (4, 2)), np.full(4, 0.1),
-            rng.normal(0, 0.5, (2, 4)), np.zeros(2)]
+    params = []
+    for fan_in, fan_out in zip(WIDTHS, WIDTHS[1:]):
+        w = rng.normal(0, np.sqrt(2 / fan_in), (fan_out, fan_in))
+        params.extend((w, np.zeros(fan_out)))
+    return params
 
 
-def check_gradients(params):
+def check_gradients(params, x, y):
     network = Network(params)
-    analytic = network.gradients(X, Y)
+    analytic = network.gradients(x, y)
     for param, expected in zip(params, analytic):
         numerical = np.empty_like(param)
         for index in np.ndindex(param.shape):
             old = param[index]
             param[index] = old + 1e-5
-            upper = network.loss(X, Y)
+            upper = network.loss(x, y)
             param[index] = old - 1e-5
-            lower = network.loss(X, Y)
+            lower = network.loss(x, y)
             param[index] = old
             numerical[index] = (upper - lower) / 2e-5
         np.testing.assert_allclose(numerical, expected, atol=1e-7, rtol=1e-5)
 
 
-def train(nonlinear):
+def ring_data(offset):
+    radii = np.array([0.25, 0.65, 1.05, 1.45, 1.85])
+    angles = 2 * np.pi * (np.arange(24) + offset) / 24
+    directions = np.column_stack((np.cos(angles), np.sin(angles)))
+    x = (radii[:, None, None] * directions).reshape(-1, 2)
+    labels = np.repeat(np.arange(len(radii)), len(angles))
+    return x, labels
+
+
+def train(x, y, nonlinear):
     params = init()
     rng = np.random.default_rng(7)
     network = Network(params, nonlinear)
-    history = [network.loss(X, Y)]
-    for _ in range(3000):
-        for i in rng.permutation(len(X)):
-            grads = network.gradients(X[i:i + 1], Y[i:i + 1])
+    history = [network.loss(x, y)]
+    for _ in range(800):
+        order = rng.permutation(len(x))
+        for start in range(0, len(x), 16):
+            batch = order[start:start + 16]
+            grads = network.gradients(x[batch], y[batch])
             for param, grad in zip(params, grads):
                 param -= 0.05 * grad
-        history.append(network.loss(X, Y))
+        history.append(network.loss(x, y))
     return params, np.array(history)
 
 
@@ -157,7 +176,7 @@ def save(fig, name):
 
 def xor_points(ax):
     for k, (color, marker) in enumerate(((BLUE, "o"), (GREEN, "s"))):
-        points = X[Y == k]
+        points = XOR_X[XOR_Y == k]
         ax.scatter(*points.T, c=color, marker=marker, edgecolors="white",
                    s=85, label=f"Class {k}", zorder=5)
     ax.set(xlabel=r"$x_1$", ylabel=r"$x_2$", xlim=(-0.25, 1.25),
@@ -165,8 +184,8 @@ def xor_points(ax):
 
 
 def feature_figure():
-    mapped = np.column_stack((X, X[:, 0] * X[:, 1]))
-    np.testing.assert_array_equal(mapped @ [1, 1, -2] > 0.5, Y)
+    mapped = np.column_stack((XOR_X, XOR_X[:, 0] * XOR_X[:, 1]))
+    np.testing.assert_array_equal(mapped @ [1, 1, -2] > 0.5, XOR_Y)
     fig = plt.figure(figsize=(8, 3.6), layout="constrained")
     ax = fig.add_subplot(121)
     xor_points(ax)
@@ -176,29 +195,35 @@ def feature_figure():
     a, b = np.meshgrid(np.linspace(-0.15, 1.15, 12), np.linspace(-0.15, 1.15, 12))
     ax.plot_surface(a, b, (a + b - 0.5) / 2, color=GRAY, alpha=0.24, shade=False)
     for k, (color, marker) in enumerate(((BLUE, "o"), (GREEN, "s"))):
-        ax.scatter(*mapped[Y == k].T, c=color, marker=marker, s=65, depthshade=False)
+        ax.scatter(*mapped[XOR_Y == k].T, c=color, marker=marker, s=65, depthshade=False)
     ax.set(xlabel=r"$u_1$", ylabel=r"$u_2$", zlabel=r"$u_3$", title="A separating plane",
            xticks=[0, 1], yticks=[0, 1], zticks=[0, 1])
     ax.view_init(elev=22, azim=-53)
     save(fig, "xor-feature-map.svg")
 
 
-def training_figure(runs):
-    fig, axes = plt.subplots(1, 3, figsize=(8, 3.2), layout="constrained")
-    axis = np.linspace(-0.25, 1.25, 180)
+def training_figure(runs, x_test, y_test):
+    fig, axes = plt.subplots(1, 3, figsize=(9.6, 3.7), layout="constrained")
+    axis = np.linspace(-2.1, 2.1, 240)
     a, b = np.meshgrid(axis, axis)
     grid_points = np.column_stack((a.ravel(), b.ravel()))
     for ax, (name, nonlinear, params, history) in zip(axes[:2], runs):
-        prob = Network(params, nonlinear).predict_proba(grid_points)[:, 1].reshape(a.shape)
-        ax.contourf(a, b, prob, levels=[0, .5, 1], colors=["#dbe8fa", "#d9f0e9"])
-        if prob.min() < .5 < prob.max():
-            ax.contour(a, b, prob, levels=[.5], colors=[GRAY])
-        xor_points(ax)
-        ax.set_title(name)
+        logits = Network(params, nonlinear).forward(grid_points)
+        classes = logits.argmax(axis=1).reshape(a.shape)
+        ax.pcolormesh(a, b, classes, cmap=ListedColormap(CLASS_FILLS), vmin=0,
+                      vmax=len(CLASS_FILLS) - 1, shading="nearest", rasterized=True)
+        for k, color in enumerate(CLASS_COLORS):
+            points = x_test[y_test == k]
+            ax.scatter(*points.T, s=13, color=color, edgecolors="white",
+                       linewidths=0.45, label=f"Class {k}")
+        ax.set(title=name, xlabel=r"$x_1$", ylabel=r"$x_2$", aspect="equal",
+               xlim=(-2.1, 2.1), ylim=(-2.1, 2.1))
         axes[2].plot(history, label=name, color=GREEN if nonlinear else GRAY)
     axes[2].set(title="Training loss", xlabel="Epoch", ylabel="Mean cross-entropy", yscale="log")
     axes[2].legend(frameon=False, fontsize=8)
-    save(fig, "xor-training.svg")
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="outside lower center", ncols=5, frameon=False)
+    save(fig, "five-class-training.svg")
 
 
 def activation_figure():
@@ -258,19 +283,25 @@ def main():
     plt.rcParams["svg.hashsalt"] = "ml-neural-networks"
     w = np.array([[2., -1.], [1., 3.]])
     b = np.array([4., -2.])
-    np.testing.assert_array_equal(X @ w.T + b,
-                                  np.column_stack((X, np.ones(len(X)))) @ np.column_stack((w, b)).T)
-    check_gradients(init())
+    np.testing.assert_array_equal(XOR_X @ w.T + b,
+                                  np.column_stack((XOR_X, np.ones(len(XOR_X)))) @ np.column_stack((w, b)).T)
+    x_train, train_classes = ring_data(0)
+    x_test, test_classes = ring_data(0.5)
+    y_train = one_hot(train_classes, WIDTHS[-1])
+    y_test = one_hot(test_classes, WIDTHS[-1])
+    check_gradients(init(), x_train[::24], y_train[::24])
     runs = []
     for name, nonlinear in (("Affine only", False), ("With ReLU", True)):
-        params, history = train(nonlinear)
-        prob = Network(params, nonlinear).predict_proba(X)
-        correct = prob.argmax(axis=1) == Y
-        print(f"{name}: CE={history[-1]:.6f}, correct={correct.sum()}/4, p(class 1)={prob[:, 1]}")
-        assert bool(correct.all()) == nonlinear
+        params, history = train(x_train, y_train, nonlinear)
+        network = Network(params, nonlinear)
+        train_correct = (network.forward(x_train).argmax(axis=1) == train_classes).sum()
+        test_correct = (network.forward(x_test).argmax(axis=1) == test_classes).sum()
+        test_loss = network.loss(x_test, y_test)
+        print(f"{name}: train CE={history[-1]:.6f}, train correct={train_correct}/{len(x_train)}, "
+              f"test CE={test_loss:.6f}, test correct={test_correct}/{len(x_test)}")
         runs.append((name, nonlinear, params, history))
     feature_figure()
-    training_figure(runs)
+    training_figure(runs, x_test, test_classes)
     activation_figure()
     normalization_figure()
 
