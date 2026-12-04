@@ -91,29 +91,29 @@ z_2=h_1-2h_2-\tfrac12.
 
 ### 4.1 前向传播与损失
 
-按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层的四个输出经过 ReLU，最后一层为每个样本输出一个 logit \(Z_2\)，sigmoid 将其转换为正类概率 \(P\)。
+按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层使用 ReLU，输出层为每个样本产生一个 logit，组成矩阵 \(Z_2\)。网络的前向传播在此结束，训练时将 \(Z_2\) 直接交给损失函数。
 
 \[
 Z_1=XW_1^\mathsf T+b_1,\qquad
 H=\operatorname{ReLU}(Z_1),\qquad
-Z_2=HW_2^\mathsf T+b_2,\qquad P=\sigma(Z_2).
+Z_2=HW_2^\mathsf T+b_2
 \]
 
 以 \(N\) 个样本为例，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,1)\)。两组权重分别为 \(4\times2\) 和 \(1\times4\)。
 
-\(P\) 与 \(Z_2\) 同形状，都是 \(N\times1\) 的列矩阵。标签 \(Y\) 也按样本排列，取值为 \(0\) 或 \(1\)。沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，单样本损失为
+标签矩阵 \(Y\) 与 \(Z_2\) 同形状，元素为 \(0\) 或 \(1\)。对单个 logit \(z\) 和标签 \(y\)，将[第一篇的二元交叉熵](/p/ml-loss-functions/)写成等价的 logit 形式。记 \(\operatorname{softplus}(t)=\log(1+e^t)\)，则
 
 \[
-\ell(p,y)=-y\log p-(1-y)\log(1-p)
+\ell(z,y)=\operatorname{softplus}\bigl((1-2y)z\bigr)
 \]
 
-将批次中各样本的损失取平均，得到批次损失 \(L\)。式中 \(\odot\) 表示逐元素相乘。
+当 \(y=1\) 时，softplus 的输入为 \(-z\)；当 \(y=0\) 时，输入为 \(z\)。在批次上逐元素计算并取平均，其中 \(\odot\) 表示逐元素相乘。
 
 \[
-L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr)
+L=\operatorname{mean}\Bigl(\operatorname{softplus}\bigl((1-2Y)\odot Z_2\bigr)\Bigr)
 \]
 
-将 \(p=\sigma(z)\) 代入单样本损失后，若 \(y=1\)，则 \(\ell=\log(1+e^{-z})\)；若 \(y=0\)，则 \(\ell=\log(1+e^z)\)。实现中用 NumPy 的 \(\operatorname{logaddexp}\) 直接从 logits 计算相同的损失，避免对舍入为 \(0\) 或 \(1\) 的概率取对数。
+代码用 NumPy 的 `np.where` 根据标签选择符号，再用 `np.logaddexp(0, signed)` 稳定地计算 softplus。预测接口通过对 logits 应用 sigmoid 来返回正类概率。
 
 ### 4.2 梯度记号与链式法则
 
@@ -129,21 +129,21 @@ L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr)
 
 ### 4.3 Sigmoid 与二元交叉熵的反向计算
 
-对单个样本，先分别求损失对概率的导数、概率对 logit 的导数。
+softplus 的导数是 sigmoid。对单样本损失应用链式法则，并利用 \(y\) 只能取 \(0\) 或 \(1\)，得到
 
 \[
-\frac{\partial\ell}{\partial p}=\frac{p-y}{p(1-p)},
-\qquad
-\frac{dp}{dz}=p(1-p)
+\frac{\partial\ell}{\partial z}
+=(1-2y)\,\sigma\bigl((1-2y)z\bigr)
+=\sigma(z)-y
 \]
 
-将两者相乘得到 \(\partial\ell/\partial z=p-y\)。对批次取平均后，传给输出层的梯度为
+记 \(P=\sigma(Z_2)\)。计入批次平均的系数后，传给输出层的梯度为
 
 \[
 G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
 \]
 
-`SigmoidWithBCE.forward` 返回批次损失，同时缓存概率和标签供 `backward` 使用。
+`SigmoidWithBCE.forward` 从 logits 计算并返回批次损失，同时缓存 `backward` 所需的 \(P\) 和 \(Y\)。
 
 ~~~python
 def sigmoid(z):
