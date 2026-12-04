@@ -18,43 +18,79 @@ def sigmoid(z):
     return np.exp(-np.logaddexp(0, -z))
 
 
-def forward(x, params, nonlinear):
-    w1, b1, w2, b2 = params
-    z1 = x @ w1.T + b1
-    h = np.maximum(z1, 0) if nonlinear else z1
-    z2 = h @ w2.T + b2
-    return z1, h, z2, sigmoid(z2)
+class SigmoidWithBCE:
+    def __init__(self):
+        self.p = None
+        self.y = None
+
+    def forward(self, z, y):
+        self.p = sigmoid(z)
+        self.y = y
+        signed = np.where(y == 1, -z, z)
+        return np.logaddexp(0, signed).mean()
+
+    def backward(self):
+        return (self.p - self.y) / len(self.y)
 
 
-def loss(z, y):
-    signed = np.where(y == 1, -z, z)
-    return np.logaddexp(0, signed).mean()
+class Affine:
+    def __init__(self, w, b):
+        self.w = w
+        self.b = b
+        self.x = None
+        self.dw = None
+        self.db = None
+
+    def forward(self, x):
+        self.x = x
+        return x @ self.w.T + self.b
+
+    def backward(self, dout):
+        self.dw = dout.T @ self.x
+        self.db = dout.sum(axis=0)
+        return dout @ self.w
 
 
-def sigmoid_bce_backward(p, y):
-    return (p - y) / len(y)
+class ReLU:
+    def __init__(self):
+        self.mask = None
+
+    def forward(self, x):
+        self.mask = x > 0
+        return np.maximum(0, x)
+
+    def backward(self, dout):
+        return dout * self.mask
 
 
-def affine_backward(grad_z, a, w):
-    grad_a = grad_z @ w
-    grad_w = grad_z.T @ a
-    grad_b = grad_z.sum(axis=0)
-    return grad_a, grad_w, grad_b
+class Network:
+    def __init__(self, params, nonlinear=True):
+        w1, b1, w2, b2 = params
+        self.affine1 = Affine(w1, b1)
+        self.affine2 = Affine(w2, b2)
+        self.layers = [self.affine1]
+        if nonlinear:
+            self.layers.append(ReLU())
+        self.layers.append(self.affine2)
+        self.output = SigmoidWithBCE()
 
+    def forward(self, x):
+        for layer in self.layers:
+            x = layer.forward(x)
+        return x
 
-def relu_backward(grad_h, z):
-    return grad_h * (z > 0)
+    def predict_proba(self, x):
+        return sigmoid(self.forward(x))
 
+    def loss(self, x, y):
+        return self.output.forward(self.forward(x), y)
 
-def gradients(x, y, params, nonlinear):
-    w1, _, w2, _ = params
-    z1, h, _, p = forward(x, params, nonlinear)
-
-    g2 = sigmoid_bce_backward(p, y)
-    grad_h, dw2, db2 = affine_backward(g2, h, w2)
-    g1 = relu_backward(grad_h, z1) if nonlinear else grad_h
-    _, dw1, db1 = affine_backward(g1, x, w1)
-    return dw1, db1, dw2, db2
+    def gradients(self, x, y):
+        self.loss(x, y)
+        dout = self.output.backward()
+        for layer in reversed(self.layers):
+            dout = layer.backward(dout)
+        return self.affine1.dw, self.affine1.db, self.affine2.dw, self.affine2.db
 
 
 def init():
@@ -64,17 +100,16 @@ def init():
 
 
 def check_gradients(params):
-    analytic = gradients(X, Y, params, True)
+    network = Network(params)
+    analytic = network.gradients(X, Y)
     for param, expected in zip(params, analytic):
         numerical = np.empty_like(param)
         for index in np.ndindex(param.shape):
             old = param[index]
             param[index] = old + 1e-5
-            _, _, logits, _ = forward(X, params, True)
-            upper = loss(logits, Y)
+            upper = network.loss(X, Y)
             param[index] = old - 1e-5
-            _, _, logits, _ = forward(X, params, True)
-            lower = loss(logits, Y)
+            lower = network.loss(X, Y)
             param[index] = old
             numerical[index] = (upper - lower) / 2e-5
         np.testing.assert_allclose(numerical, expected, atol=1e-7, rtol=1e-5)
@@ -83,15 +118,14 @@ def check_gradients(params):
 def train(nonlinear):
     params = init()
     rng = np.random.default_rng(7)
-    _, _, logits, _ = forward(X, params, nonlinear)
-    history = [loss(logits, Y)]
+    network = Network(params, nonlinear)
+    history = [network.loss(X, Y)]
     for _ in range(3000):
         for i in rng.permutation(len(X)):
-            grads = gradients(X[i:i+1], Y[i:i+1], params, nonlinear)
+            grads = network.gradients(X[i:i + 1], Y[i:i + 1])
             for param, grad in zip(params, grads):
                 param -= 0.05 * grad
-        _, _, logits, _ = forward(X, params, nonlinear)
-        history.append(loss(logits, Y))
+        history.append(network.loss(X, Y))
     return params, np.array(history)
 
 
@@ -134,7 +168,7 @@ def training_figure(runs):
     a, b = np.meshgrid(axis, axis)
     grid_points = np.column_stack((a.ravel(), b.ravel()))
     for ax, (name, nonlinear, params, history) in zip(axes[:2], runs):
-        _, _, _, prob = forward(grid_points, params, nonlinear)
+        prob = Network(params, nonlinear).predict_proba(grid_points)
         prob = prob.reshape(a.shape)
         ax.contourf(a, b, prob, levels=[0, .5, 1], colors=["#dbe8fa", "#d9f0e9"])
         if prob.min() < .5 < prob.max():
@@ -210,7 +244,7 @@ def main():
     runs = []
     for name, nonlinear in (("Affine only", False), ("With ReLU", True)):
         params, history = train(nonlinear)
-        _, _, _, prob = forward(X, params, nonlinear)
+        prob = Network(params, nonlinear).predict_proba(X)
         correct = (prob >= .5) == Y
         print(f"{name}: BCE={history[-1]:.6f}, correct={correct.sum()}/4, p={prob.ravel()}")
         assert bool(correct.all()) == nonlinear

@@ -115,27 +115,6 @@ L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr)
 
 将 \(p=\sigma(z)\) 代入单样本损失后，若 \(y=1\)，则 \(\ell=\log(1+e^{-z})\)；若 \(y=0\)，则 \(\ell=\log(1+e^z)\)。实现中用 NumPy 的 \(\operatorname{logaddexp}\) 直接从 logits 计算相同的损失，避免对舍入为 \(0\) 或 \(1\) 的概率取对数。
 
-~~~python
-def sigmoid(z):
-    return np.exp(-np.logaddexp(0, -z))
-
-
-def forward(x, params):
-    w1, b1, w2, b2 = params
-    z1 = x @ w1.T + b1
-    h = np.maximum(z1, 0)
-    z2 = h @ w2.T + b2
-    p = sigmoid(z2)
-    return z1, h, z2, p
-
-
-def loss(z, y):
-    signed = np.where(y == 1, -z, z)
-    return np.logaddexp(0, signed).mean()
-~~~
-
-前向传播返回 logits 和概率。损失函数用 logits，预测类别和下面的梯度计算用概率。
-
 ### 4.2 梯度记号与链式法则
 
 对列向量到列向量的映射 \(y=f(x)\)，本文采用分母布局，记 \(D_x y=\partial y/\partial x\)。矩阵的行对应输入，列对应输出，因此 \(dy=(D_x y)^\mathsf T dx\)。若 \(L\) 为标量损失，链式法则为
@@ -146,7 +125,7 @@ def loss(z, y):
 
 对批量矩阵 \(A\)，用 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出与 \(A\) 同形状的梯度。这里的 Frobenius 内积将两个矩阵逐元素相乘再求和。
 
-每个反向函数负责一次前向运算。它使用前向保存的值，把收到的梯度传给该运算的输入。仿射变换还返回权重与偏置的梯度。
+每种运算用一个类实现。`forward` 计算输出，并保存当前批次反向传播需要的值。`backward` 用这些值计算损失对运算输入的梯度，再将梯度传给上一层。有参数的仿射层还会保存权重与偏置的梯度。
 
 ### 4.3 Sigmoid 与二元交叉熵的反向计算
 
@@ -164,14 +143,31 @@ def loss(z, y):
 G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
 \]
 
+`SigmoidWithBCE.forward` 返回批次损失，同时缓存概率和标签供 `backward` 使用。
+
 ~~~python
-def sigmoid_bce_backward(p, y):
-    return (p - y) / len(y)
+def sigmoid(z):
+    return np.exp(-np.logaddexp(0, -z))
+
+
+class SigmoidWithBCE:
+    def __init__(self):
+        self.p = None
+        self.y = None
+
+    def forward(self, z, y):
+        self.p = sigmoid(z)
+        self.y = y
+        signed = np.where(y == 1, -z, z)
+        return np.logaddexp(0, signed).mean()
+
+    def backward(self):
+        return (self.p - self.y) / len(self.y)
 ~~~
 
 ### 4.4 仿射变换的反向计算
 
-两层仿射变换用同一个函数。以 \(A\) 表示这一层的输入，输出为 \(Z=AW^\mathsf T+\mathbf 1_N b^\mathsf T\)。其中 \(\mathbf 1_N\) 是长度为 \(N\) 的全一列向量，使同一个偏置加到每个样本上。对前向式求微分，得到
+两层仿射变换各自持有一个 `Affine` 实例，分别保存参数和前向输入。以 \(A\) 表示这一层的输入，输出为 \(Z=AW^\mathsf T+\mathbf 1_N b^\mathsf T\)。其中 \(\mathbf 1_N\) 是长度为 \(N\) 的全一列向量，使同一个偏置加到每个样本上。对前向式求微分，得到
 
 \[
 dZ=dA\,W^\mathsf T+A\,dW^\mathsf T+\mathbf 1_N\,db^\mathsf T
@@ -185,14 +181,25 @@ dZ=dA\,W^\mathsf T+A\,dW^\mathsf T+\mathbf 1_N\,db^\mathsf T
 \nabla_b L=G^\mathsf T\mathbf 1_N
 \]
 
-偏置梯度沿样本轴求和即可得到。
+偏置梯度沿样本轴求和。`backward` 把参数梯度保存到 `dw` 和 `db`，并返回输入梯度。
 
 ~~~python
-def affine_backward(grad_z, a, w):
-    grad_a = grad_z @ w
-    grad_w = grad_z.T @ a
-    grad_b = grad_z.sum(axis=0)
-    return grad_a, grad_w, grad_b
+class Affine:
+    def __init__(self, w, b):
+        self.w = w
+        self.b = b
+        self.x = None
+        self.dw = None
+        self.db = None
+
+    def forward(self, x):
+        self.x = x
+        return x @ self.w.T + self.b
+
+    def backward(self, dout):
+        self.dw = dout.T @ self.x
+        self.db = dout.sum(axis=0)
+        return dout @ self.w
 ~~~
 
 ### 4.5 ReLU 的反向计算
@@ -203,37 +210,67 @@ def affine_backward(grad_z, a, w):
 G_1=\nabla_{Z_1} L=\nabla_H L\odot R
 \]
 
-~~~python
-def relu_backward(grad_h, z):
-    return grad_h * (z > 0)
-~~~
-
-### 4.6 串联反向函数
-
-先从损失得到 \(G_2\)，再依次经过输出层的仿射变换、ReLU 和第一层的仿射变换。此处只更新权重和偏置，因此第一层返回的输入梯度用下划线接收。
+`ReLU.forward` 保存正输入的位置。`backward` 用这个布尔掩码生成新的梯度数组。
 
 ~~~python
-def gradients(x, y, params):
-    w1, _, w2, _ = params
-    z1, h, _, p = forward(x, params)
+class ReLU:
+    def __init__(self):
+        self.mask = None
 
-    g2 = sigmoid_bce_backward(p, y)
-    grad_h, dw2, db2 = affine_backward(g2, h, w2)
-    g1 = relu_backward(grad_h, z1)
-    _, dw1, db1 = affine_backward(g1, x, w1)
-    return dw1, db1, dw2, db2
+    def forward(self, x):
+        self.mask = x > 0
+        return np.maximum(0, x)
+
+    def backward(self, dout):
+        return dout * self.mask
 ~~~
 
-两个仿射层的调用方式相同。输出层传入隐藏层激活 \(H\)，第一层传入样本矩阵 \(X\)。完整脚本在避开 ReLU 折点的初始化处，用中心有限差分核对各参数的梯度。
+### 4.6 组装网络
+
+网络按顺序调用各层的 `forward` 得到 logits。预测时，`predict_proba` 对 logits 应用 sigmoid。训练时，`gradients` 先调用 `loss` 计算当前批次的损失并保存前向值，再从损失层开始，按相反顺序调用各层的 `backward`。
+
+~~~python
+class Network:
+    def __init__(self, params, nonlinear=True):
+        w1, b1, w2, b2 = params
+        self.affine1 = Affine(w1, b1)
+        self.affine2 = Affine(w2, b2)
+        self.layers = [self.affine1]
+        if nonlinear:
+            self.layers.append(ReLU())
+        self.layers.append(self.affine2)
+        self.output = SigmoidWithBCE()
+
+    def forward(self, x):
+        for layer in self.layers:
+            x = layer.forward(x)
+        return x
+
+    def predict_proba(self, x):
+        return sigmoid(self.forward(x))
+
+    def loss(self, x, y):
+        return self.output.forward(self.forward(x), y)
+
+    def gradients(self, x, y):
+        self.loss(x, y)
+        dout = self.output.backward()
+        for layer in reversed(self.layers):
+            dout = layer.backward(dout)
+        return self.affine1.dw, self.affine1.db, self.affine2.dw, self.affine2.db
+~~~
+
+每个层实例的缓存对应最近一次前向传播，因此每批数据先做前向计算，再使用这批数据的缓存反向传播。完整脚本在避开 ReLU 折点的初始化处，用中心有限差分核对各参数的梯度。
 
 ## 五、用 SGD 拟合 XOR
 
-每轮随机排列四个样本，每次用一个样本计算梯度并更新参数。学习率为 \(0.05\)，训练 \(3000\) 轮。两个模型使用相同的初始权重和样本顺序，对照模型直接令 \(H=Z_1\)。
+每轮随机排列四个样本，每次用一个样本计算梯度并更新参数。学习率为 \(0.05\)，训练 \(3000\) 轮。两个模型使用相同的初始权重和样本顺序。对照模型设置 `nonlinear=False`，省去 ReLU 层，此时 \(H=Z_1\)。
 
 ~~~python
+network = Network(params)
 for _ in range(3000):
     for i in rng.permutation(len(X)):
-        grads = gradients(X[i:i + 1], Y[i:i + 1], params)
+        grads = network.gradients(X[i:i + 1], Y[i:i + 1])
         for param, grad in zip(params, grads):
             param -= 0.05 * grad
 ~~~
