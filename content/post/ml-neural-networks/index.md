@@ -113,13 +113,21 @@ Softmax 沿类别轴计算概率。设单个样本的 logits 为 \(\boldsymbol z
 p_k=\frac{\exp(z_k)}{\sum_{j=0}^{C-1}\exp(z_j)}
 \]
 
-训练标签用 one-hot 编码。比如五分类中的类别 \(2\) 写作 \((0,0,1,0,0)\)。批次标签矩阵 \(Y\) 的形状与概率矩阵 \(P\) 相同，每行恰有一个 \(1\)。交叉熵读取真实类别 \(c\) 的概率，单样本损失与批次损失分别为
+记 \(\boldsymbol y\) 为单个样本的真实标签分布，\(y_k\) 和 \(p_k\) 分别是标签分布与预测分布赋给类别 \(k\) 的概率。交叉熵用预测分布衡量各类别的自信息量，再按真实标签分布取期望。令 \(K\) 表示服从真实标签分布的类别，则
+
+\[
+\ell(\boldsymbol y,\boldsymbol p)
+=\mathbb E_{K\sim\boldsymbol y}\bigl[-\log p_K\bigr]
+=-\sum_{k=0}^{C-1}y_k\log p_k
+\]
+
+本实验用 one-hot 编码表示真实标签。比如五分类中的类别 \(2\) 写作 \((0,0,1,0,0)\)。真实类别 \(c\) 的权重为 \(1\)，其余类别的权重为 \(0\)，所以期望只保留 \(-\log p_c\) 这一项。将各样本的损失收集为向量 \(\boldsymbol\ell\)，再对批次取平均。
 
 \[
 \ell=-\log p_c,\qquad L=\operatorname{mean}(\boldsymbol\ell)
 \]
 
-这里的 \(\boldsymbol\ell\) 收集批次中各样本的损失。预测类别时，选择 logit 最大的类别即可，因为 softmax 保持同一样本内的得分顺序。
+批次标签矩阵 \(Y\) 与预测概率矩阵 \(P\) 同形状，每行对应一个样本。预测类别时，选择 logit 最大的类别即可，因为 softmax 保持同一样本内的得分顺序。
 
 ### 4.2 梯度记号与链式法则
 
@@ -135,7 +143,7 @@ p_k=\frac{\exp(z_k)}{\sum_{j=0}^{C-1}\exp(z_j)}
 
 #### 4.3.1 对 logits 求梯度
 
-将 softmax 代入单样本损失 \(-\log p_c\)，展开对数得到
+对本实验的 one-hot 标签，将 softmax 代入化简后的单样本损失 \(-\log p_c\)，展开对数得到
 
 \[
 \ell=\log\Bigl(\sum_{j=0}^{C-1}\exp(z_j)\Bigr)-z_c
