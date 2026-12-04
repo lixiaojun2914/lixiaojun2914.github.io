@@ -101,15 +101,15 @@ Z_2=HW_2^\mathsf T+b_2
 
 对 \(N\) 个样本，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,2)\)，两组权重的形状分别为 \((4,2)\) 和 \((2,4)\)。扩展到 \(C\) 个互斥类别时，输出层改为 \(C\) 个 logit，损失与反向传播的计算方式相同。
 
-对单个样本，记 \(\boldsymbol z\) 为 logit 列向量，\(\boldsymbol y\) 为独热标签列向量。交叉熵取真实类别的负对数概率。将 \(\boldsymbol p=\operatorname{softmax}(\boldsymbol z)\) 代入，得到直接以 logits 表示的损失。
+对单个样本，记 \(\boldsymbol z\) 为 logit 列向量，\(c\) 为真实类别的编号。Softmax 的分母对该样本的全部 \(C\) 个类别求和。取真实类别的概率 \(p_c\)，再取负对数，就得到交叉熵。
 
 \[
-\ell(\boldsymbol z,\boldsymbol y)
-=\log\bigl(\mathbf 1^\mathsf T\exp(\boldsymbol z)\bigr)
--\boldsymbol y^\mathsf T\boldsymbol z
+\ell(\boldsymbol z,c)
+=-\log p_c
+=-\log\left(\frac{\exp(z_c)}{\displaystyle\sum_{k=0}^{C-1}\exp(z_k)}\right)
 \]
 
-这里的指数运算逐元素进行，\(\mathbf 1\) 为与类别数等长的全一列向量。对批次中的每个样本按行计算，得到损失向量 \(\boldsymbol\ell\)，批次损失为 \(L=\operatorname{mean}(\boldsymbol\ell)\)。
+对批次中的每个样本按行计算，得到损失向量 \(\boldsymbol\ell\)，批次损失为 \(L=\operatorname{mean}(\boldsymbol\ell)\)。
 
 代码先对每行 logits 减去该行最大值，再计算对数概率。标签用整数类别编号存储，直接取每行对应类别的负对数概率。Softmax 保持各类别得分的顺序，因此最大概率与最大 logit 指向同一类别。
 
@@ -127,7 +127,7 @@ Z_2=HW_2^\mathsf T+b_2
 
 ### 4.3 Softmax 交叉熵的反向计算
 
-对单个样本，第一项 \(\log(\mathbf 1^\mathsf T\exp(\boldsymbol z))\) 的梯度是 \(\operatorname{softmax}(\boldsymbol z)\)，因为求导后分子为逐元素指数，分母为这些指数的和。第二项 \(-\boldsymbol y^\mathsf T\boldsymbol z\) 的梯度是 \(-\boldsymbol y\)。因此
+对 4.1 中的 \(-\log p_c\) 求微分。分子的对数给出 \(-dz_c\)，分母的对数给出 \(\boldsymbol p^\mathsf T d\boldsymbol z\)，其中 \(\boldsymbol p\) 是该样本的 softmax 概率向量。记 \(\boldsymbol y\) 为类别 \(c\) 的独热标签列向量，则 \(dz_c=\boldsymbol y^\mathsf T d\boldsymbol z\)，所以
 
 \[
 \nabla_{\boldsymbol z}\ell=\boldsymbol p-\boldsymbol y
