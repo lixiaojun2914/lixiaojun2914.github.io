@@ -89,23 +89,46 @@ z_2=h_1-2h_2-\tfrac12.
 
 ## 四、用 NumPy 实现三层网络
 
-按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层的四个输出经过 ReLU，最后一层输出一个 logit \(Z_2\)，sigmoid 将其转换为正类概率 \(P\)。
+按输入层、隐藏层和输出层计，本文使用 \(2\to4\to1\) 网络，包含两组可训练参数。隐藏层的四个输出经过 ReLU，最后一层为每个样本输出一个 logit \(Z_2\)，sigmoid 将其转换为正类概率 \(P\)。
 
 \[
 Z_1=XW_1^\mathsf T+b_1,\qquad
 H=\operatorname{ReLU}(Z_1),\qquad
-Z_2=HW_2^\mathsf T+b_2.
+Z_2=HW_2^\mathsf T+b_2,\qquad P=\sigma(Z_2).
 \]
 
 以 \(N\) 个样本为例，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,1)\)。两组权重分别为 \(4\times2\) 和 \(1\times4\)。
 
+\(P\) 与 \(Z_2\) 同形状，都是 \(N\times1\) 的列矩阵。标签 \(Y\) 也按样本排列，取值为 \(0\) 或 \(1\)。沿用[第一篇的二元交叉熵](/p/ml-loss-functions/)，单样本损失与批次损失分别为
+
+\[
+\ell(p,y)=-y\log p-(1-y)\log(1-p),
+\qquad
+L=\operatorname{mean}\bigl(-Y\odot\log P-(1-Y)\odot\log(1-P)\bigr).
+\]
+
+这里 \(\odot\) 表示逐元素相乘。将 \(p=\sigma(z)\) 代入单样本损失后，若 \(y=1\)，则 \(\ell=\log(1+e^{-z})\)；若 \(y=0\)，则 \(\ell=\log(1+e^z)\)。实现中用 NumPy 的 \(\operatorname{logaddexp}\) 直接从 logits 计算相同的损失，避免对舍入为 \(0\) 或 \(1\) 的概率取对数。
+
 ~~~python
+def sigmoid(z):
+    return np.exp(-np.logaddexp(0, -z))
+
+
 def forward(x, params):
     w1, b1, w2, b2 = params
     z1 = x @ w1.T + b1
     h = np.maximum(z1, 0)
-    return z1, h, h @ w2.T + b2
+    z2 = h @ w2.T + b2
+    p = sigmoid(z2)
+    return z1, h, z2, p
+
+
+def loss(z, y):
+    signed = np.where(y == 1, -z, z)
+    return np.logaddexp(0, signed).mean()
 ~~~
+
+前向传播返回 logits 和概率。损失函数用 logits，预测类别和下面的梯度计算用概率。
 
 **梯度采用分母布局。** 对列向量到列向量的映射 \(y=f(x)\)，本文记 \(D_x y=\partial y/\partial x\)，行对应输入，列对应输出，因此 \(dy=(D_x y)^\mathsf T dx\)。若 \(L\) 为标量损失，则 \(\nabla_x L\) 是与 \(x\) 同形状的列向量，链式法则写为
 
@@ -115,7 +138,7 @@ def forward(x, params):
 
 对批量矩阵 \(A\)，梯度也与 \(A\) 同形状，由 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出。这里的 Frobenius 内积就是将两个矩阵逐元素相乘再求和。
 
-**先求输出层梯度。** 对 \(N\) 个样本的[二元交叉熵](/p/ml-loss-functions/)取平均，输出 logit 矩阵的梯度为
+**先求输出层梯度。** 单样本二元交叉熵对 logit 的导数为 \(p-y\)。对批次取平均后，输出 logit 矩阵的梯度为
 
 \[
 G_2=\nabla_{Z_2}L=\frac{P-Y}{N}.
@@ -151,14 +174,9 @@ G_1=\nabla_{Z_1}L=(G_2W_2)\odot R.
 代码沿这条路径计算。对全一向量的乘法等价于沿样本轴求和，因此两个偏置梯度都可以直接用 NumPy 的求和计算。
 
 ~~~python
-def sigmoid(z):
-    return np.exp(-np.logaddexp(0, -z))
-
-
 def gradients(x, y, params):
     _, _, w2, _ = params
-    z1, h, z2 = forward(x, params)
-    p = sigmoid(z2)
+    z1, h, _, p = forward(x, params)
     g2 = (p - y) / len(x)
     g1 = (g2 @ w2) * (z1 > 0)
     return g1.T @ x, g1.sum(axis=0), g2.T @ h, g2.sum(axis=0)

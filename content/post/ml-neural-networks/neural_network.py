@@ -22,7 +22,8 @@ def forward(x, params, nonlinear):
     w1, b1, w2, b2 = params
     z1 = x @ w1.T + b1
     h = np.maximum(z1, 0) if nonlinear else z1
-    return z1, h, h @ w2.T + b2
+    z2 = h @ w2.T + b2
+    return z1, h, z2, sigmoid(z2)
 
 
 def loss(z, y):
@@ -32,8 +33,8 @@ def loss(z, y):
 
 def gradients(x, y, params, nonlinear):
     _, _, w2, _ = params
-    z1, h, z2 = forward(x, params, nonlinear)
-    g2 = (sigmoid(z2) - y) / len(x)
+    z1, h, _, p = forward(x, params, nonlinear)
+    g2 = (p - y) / len(x)
     g1 = g2 @ w2
     if nonlinear:
         g1 *= z1 > 0
@@ -53,9 +54,11 @@ def check_gradients(params):
         for index in np.ndindex(param.shape):
             old = param[index]
             param[index] = old + 1e-5
-            upper = loss(forward(X, params, True)[-1], Y)
+            _, _, logits, _ = forward(X, params, True)
+            upper = loss(logits, Y)
             param[index] = old - 1e-5
-            lower = loss(forward(X, params, True)[-1], Y)
+            _, _, logits, _ = forward(X, params, True)
+            lower = loss(logits, Y)
             param[index] = old
             numerical[index] = (upper - lower) / 2e-5
         np.testing.assert_allclose(numerical, expected, atol=1e-7, rtol=1e-5)
@@ -64,13 +67,15 @@ def check_gradients(params):
 def train(nonlinear):
     params = init()
     rng = np.random.default_rng(7)
-    history = [loss(forward(X, params, nonlinear)[-1], Y)]
+    _, _, logits, _ = forward(X, params, nonlinear)
+    history = [loss(logits, Y)]
     for _ in range(3000):
         for i in rng.permutation(len(X)):
             grads = gradients(X[i:i+1], Y[i:i+1], params, nonlinear)
             for param, grad in zip(params, grads):
                 param -= 0.05 * grad
-        history.append(loss(forward(X, params, nonlinear)[-1], Y))
+        _, _, logits, _ = forward(X, params, nonlinear)
+        history.append(loss(logits, Y))
     return params, np.array(history)
 
 
@@ -113,7 +118,8 @@ def training_figure(runs):
     a, b = np.meshgrid(axis, axis)
     grid_points = np.column_stack((a.ravel(), b.ravel()))
     for ax, (name, nonlinear, params, history) in zip(axes[:2], runs):
-        prob = sigmoid(forward(grid_points, params, nonlinear)[-1]).reshape(a.shape)
+        _, _, _, prob = forward(grid_points, params, nonlinear)
+        prob = prob.reshape(a.shape)
         ax.contourf(a, b, prob, levels=[0, .5, 1], colors=["#dbe8fa", "#d9f0e9"])
         if prob.min() < .5 < prob.max():
             ax.contour(a, b, prob, levels=[.5], colors=[GRAY])
@@ -188,7 +194,7 @@ def main():
     runs = []
     for name, nonlinear in (("Affine only", False), ("With ReLU", True)):
         params, history = train(nonlinear)
-        prob = sigmoid(forward(X, params, nonlinear)[-1])
+        _, _, _, prob = forward(X, params, nonlinear)
         correct = (prob >= .5) == Y
         print(f"{name}: BCE={history[-1]:.6f}, correct={correct.sum()}/4, p={prob.ravel()}")
         assert bool(correct.all()) == nonlinear
