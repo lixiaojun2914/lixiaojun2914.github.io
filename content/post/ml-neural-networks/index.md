@@ -101,17 +101,19 @@ Z_2=HW_2^\mathsf T+b_2
 
 对 \(N\) 个样本，\(X\)、\(H\)、\(Z_2\) 的形状依次为 \((N,2)\)、\((N,4)\)、\((N,2)\)，两组权重的形状分别为 \((4,2)\) 和 \((2,4)\)。扩展到 \(C\) 个互斥类别时，输出层改为 \(C\) 个 logit，损失与反向传播的计算方式相同。
 
-对单个样本，记 \(\boldsymbol z\) 为 logit 列向量，\(c\) 为真实类别的编号。Softmax 的分母对该样本的全部 \(C\) 个类别求和。取真实类别的概率 \(p_c\)，再取负对数，就得到交叉熵。
+对单个样本，记 \(\boldsymbol z\) 为 logit 列向量，\(C\) 为类别数。Softmax 将每个类别的指数得分除以同一样本的指数得分之和，得到类别 \(k\) 的概率 \(p_k\)。
 
 \[
-\ell(\boldsymbol z,c)
-=-\log p_c
-=-\log\left(\frac{\exp(z_c)}{\displaystyle\sum_{k=0}^{C-1}\exp(z_k)}\right)
+p_k=\frac{\exp(z_k)}{\sum_{j=0}^{C-1}\exp(z_j)}
 \]
 
-对批次中的每个样本按行计算，得到损失向量 \(\boldsymbol\ell\)，批次损失为 \(L=\operatorname{mean}(\boldsymbol\ell)\)。
+交叉熵读取真实类别 \(c\) 对应的概率。此处标签用整数类别编号表示。
 
-代码先对每行 logits 减去该行最大值，再计算对数概率。标签用整数类别编号存储，直接取每行对应类别的负对数概率。Softmax 保持各类别得分的顺序，因此最大概率与最大 logit 指向同一类别。
+\[
+\ell(\boldsymbol p,c)=-\log p_c
+\]
+
+批次损失 \(L\) 是各样本损失的平均值。在代码中，这两个运算通过对数概率衔接。`LogSoftmax` 沿类别轴计算 \(\boldsymbol q=\log\boldsymbol p\)，`CrossEntropy` 读取真实类别位置的 \(-q_c\) 并对批次取平均。直接计算对数概率，可以避免真实类别的概率舍入为 \(0\) 后再取对数。
 
 ### 4.2 梯度记号与链式法则
 
@@ -125,44 +127,72 @@ Z_2=HW_2^\mathsf T+b_2
 
 每种运算用一个类实现。`forward` 计算输出，并保存当前批次反向传播需要的值。`backward` 用这些值计算损失对运算输入的梯度，再将梯度传给上一层。有参数的仿射层还会保存权重与偏置的梯度。
 
-### 4.3 Softmax 交叉熵的反向计算
+### 4.3 Softmax 与交叉熵的反向传播
 
-对 4.1 中的 \(-\log p_c\) 求微分。分子的对数给出 \(-dz_c\)，分母的对数给出 \(\boldsymbol p^\mathsf T d\boldsymbol z\)，其中 \(\boldsymbol p\) 是该样本的 softmax 概率向量。记 \(\boldsymbol y\) 为类别 \(c\) 的独热标签列向量，则 \(dz_c=\boldsymbol y^\mathsf T d\boldsymbol z\)，所以
+#### 4.3.1 交叉熵对对数概率的梯度
 
-\[
-\nabla_{\boldsymbol z}\ell=\boldsymbol p-\boldsymbol y
-\]
-
-记 \(P\) 为对 \(Z_2\) 逐行做 softmax 得到的概率矩阵，\(Y\) 为各样本的独热标签按行组成的矩阵，两者都与 \(Z_2\) 同形状。计入批次平均后，传给输出层的梯度为
+对单个样本，记 \(\boldsymbol y\) 为真实类别的独热标签列向量。损失为 \(-q_c\)，所以梯度只有真实类别的位置为 \(-1\)。批次损失取平均后，`CrossEntropy.backward` 返回对数概率矩阵的梯度，在每行真实类别的位置写入 \(-1/N\)。
 
 \[
-G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
+\nabla_{\boldsymbol q}\ell=-\boldsymbol y
 \]
-
-`SoftmaxWithLoss.forward` 从 logits 计算批次损失，并缓存概率和类别编号。反向计算时，逐行在真实类别的位置减 \(1\)，等价于减去独热标签矩阵。
 
 ~~~python
-def log_softmax(z):
-    shifted = z - z.max(axis=1, keepdims=True)
-    return shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
-
-
-class SoftmaxWithLoss:
+class CrossEntropy:
     def __init__(self):
-        self.p = None
+        self.log_p = None
         self.y = None
 
-    def forward(self, z, y):
-        log_p = log_softmax(z)
-        self.p = np.exp(log_p)
+    def forward(self, log_p, y):
+        self.log_p = log_p
         self.y = y
         return -log_p[np.arange(len(y)), y].mean()
 
     def backward(self):
-        grad = self.p.copy()
-        grad[np.arange(len(self.y)), self.y] -= 1
-        return grad / len(self.y)
+        n = len(self.y)
+        grad = np.zeros_like(self.log_p)
+        grad[np.arange(n), self.y] = -1 / n
+        return grad
 ~~~
+
+#### 4.3.2 对数 softmax 对 logits 的梯度
+
+对数概率的每一项都由该类别的 logit 减去同一个对数归一化项得到。该归一化项的微分是 \(\boldsymbol p^\mathsf T d\boldsymbol z\)，于是
+
+\[
+d\boldsymbol q
+=d\boldsymbol z-\mathbf 1\,(\boldsymbol p^\mathsf T d\boldsymbol z)
+\]
+
+其中 \(\mathbf 1\) 是长度为 \(C\) 的全一列向量。设收到的梯度为 \(\boldsymbol g=\nabla_{\boldsymbol q}\ell\)。把上式代入 \(d\ell=\boldsymbol g^\mathsf T d\boldsymbol q\)，得到
+
+\[
+\nabla_{\boldsymbol z}\ell
+=\boldsymbol g-\boldsymbol p\,(\mathbf 1^\mathsf T\boldsymbol g)
+\]
+
+`LogSoftmax.backward` 对批次的每一行应用这条公式。前向计算先减去每行的最大 logit，再计算对数概率，同时保存反向传播所需的概率。
+
+~~~python
+class LogSoftmax:
+    def __init__(self):
+        self.p = None
+
+    def forward(self, z):
+        shifted = z - z.max(axis=1, keepdims=True)
+        log_p = shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
+        self.p = np.exp(log_p)
+        return log_p
+
+    def backward(self, dout):
+        return dout - self.p * dout.sum(axis=1, keepdims=True)
+~~~
+
+把交叉熵的梯度 \(\boldsymbol g=-\boldsymbol y\) 传给对数 softmax，得到单个样本的 logit 梯度 \(\boldsymbol p-\boldsymbol y\)。记 \(P\) 和 \(Y\) 分别为按行排列的概率矩阵和独热标签矩阵，则批次梯度为
+
+\[
+G_2=\nabla_{Z_2}L=\frac{P-Y}{N}
+\]
 
 ### 4.4 仿射变换的反向计算
 
@@ -226,7 +256,7 @@ class ReLU:
 
 ### 4.6 组装网络
 
-网络按顺序调用各层的 `forward` 得到 logits。预测时，`predict_proba` 对每个样本的 logits 沿类别轴应用 softmax。训练时，`gradients` 先调用 `loss` 计算当前批次的损失并保存前向值，再从损失层开始，按相反顺序调用各层的 `backward`。
+网络按顺序调用各层的 `forward` 得到 logits。预测时，`predict_proba` 对每个样本的 logits 沿类别轴应用 softmax。训练时，`loss` 依次调用 `LogSoftmax.forward` 和 `CrossEntropy.forward`。反向传播先从 `CrossEntropy.backward` 得到对数概率梯度，再由 `LogSoftmax.backward` 将梯度传回 logits，之后继续沿网络逆序传播。
 
 ~~~python
 class Network:
@@ -238,7 +268,8 @@ class Network:
         if nonlinear:
             self.layers.append(ReLU())
         self.layers.append(self.affine2)
-        self.output = SoftmaxWithLoss()
+        self.log_softmax = LogSoftmax()
+        self.criterion = CrossEntropy()
 
     def forward(self, x):
         for layer in self.layers:
@@ -246,14 +277,18 @@ class Network:
         return x
 
     def predict_proba(self, x):
-        return np.exp(log_softmax(self.forward(x)))
+        log_p = self.log_softmax.forward(self.forward(x))
+        return np.exp(log_p)
 
     def loss(self, x, y):
-        return self.output.forward(self.forward(x), y)
+        logits = self.forward(x)
+        log_p = self.log_softmax.forward(logits)
+        return self.criterion.forward(log_p, y)
 
     def gradients(self, x, y):
         self.loss(x, y)
-        dout = self.output.backward()
+        dout = self.criterion.backward()
+        dout = self.log_softmax.backward(dout)
         for layer in reversed(self.layers):
             dout = layer.backward(dout)
         return self.affine1.dw, self.affine1.db, self.affine2.dw, self.affine2.db

@@ -18,26 +18,35 @@ def sigmoid(z):
     return np.exp(-np.logaddexp(0, -z))
 
 
-def log_softmax(z):
-    shifted = z - z.max(axis=1, keepdims=True)
-    return shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
-
-
-class SoftmaxWithLoss:
+class LogSoftmax:
     def __init__(self):
         self.p = None
+
+    def forward(self, z):
+        shifted = z - z.max(axis=1, keepdims=True)
+        log_p = shifted - np.log(np.exp(shifted).sum(axis=1, keepdims=True))
+        self.p = np.exp(log_p)
+        return log_p
+
+    def backward(self, dout):
+        return dout - self.p * dout.sum(axis=1, keepdims=True)
+
+
+class CrossEntropy:
+    def __init__(self):
+        self.log_p = None
         self.y = None
 
-    def forward(self, z, y):
-        log_p = log_softmax(z)
-        self.p = np.exp(log_p)
+    def forward(self, log_p, y):
+        self.log_p = log_p
         self.y = y
         return -log_p[np.arange(len(y)), y].mean()
 
     def backward(self):
-        grad = self.p.copy()
-        grad[np.arange(len(self.y)), self.y] -= 1
-        return grad / len(self.y)
+        n = len(self.y)
+        grad = np.zeros_like(self.log_p)
+        grad[np.arange(n), self.y] = -1 / n
+        return grad
 
 
 class Affine:
@@ -79,7 +88,8 @@ class Network:
         if nonlinear:
             self.layers.append(ReLU())
         self.layers.append(self.affine2)
-        self.output = SoftmaxWithLoss()
+        self.log_softmax = LogSoftmax()
+        self.criterion = CrossEntropy()
 
     def forward(self, x):
         for layer in self.layers:
@@ -87,14 +97,18 @@ class Network:
         return x
 
     def predict_proba(self, x):
-        return np.exp(log_softmax(self.forward(x)))
+        log_p = self.log_softmax.forward(self.forward(x))
+        return np.exp(log_p)
 
     def loss(self, x, y):
-        return self.output.forward(self.forward(x), y)
+        logits = self.forward(x)
+        log_p = self.log_softmax.forward(logits)
+        return self.criterion.forward(log_p, y)
 
     def gradients(self, x, y):
         self.loss(x, y)
-        dout = self.output.backward()
+        dout = self.criterion.backward()
+        dout = self.log_softmax.backward(dout)
         for layer in reversed(self.layers):
             dout = layer.backward(dout)
         return self.affine1.dw, self.affine1.db, self.affine2.dw, self.affine2.db
