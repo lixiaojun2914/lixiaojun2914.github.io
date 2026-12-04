@@ -107,13 +107,11 @@ Z_3=H_2W_3^\mathsf T+b_3
 
 批次中的每一行对应一个样本。对 \(N\) 个样本，\(X\)、\(H_1\)、\(H_2\) 和 \(Z_3\) 的形状分别为 \((N,2)\)、\((N,24)\)、\((N,16)\) 和 \((N,5)\)。
 
-Softmax 沿类别轴计算概率。对单个样本，先取最大 logit \(m=\max(\boldsymbol z)\)，再令 \(s_k=z_k-m\)。设类别数为 \(C\)，则
+Softmax 沿类别轴计算概率。设单个样本的 logits 为 \(\boldsymbol z\)，类别数为 \(C\)，则类别 \(k\) 的概率为
 
 \[
-p_k=\frac{\exp(s_k)}{\sum_{j=0}^{C-1}\exp(s_j)}
+p_k=\frac{\exp(z_k)}{\sum_{j=0}^{C-1}\exp(z_j)}
 \]
-
-所有 logits 减去同一个值会在分子和分母中引入相同因子，概率保持一致。平移后最大的指数为 \(1\)，其余指数都不超过 \(1\)。
 
 训练标签用 one-hot 编码。比如五分类中的类别 \(2\) 写作 \((0,0,1,0,0)\)。批次标签矩阵 \(Y\) 的形状与概率矩阵 \(P\) 相同，每行恰有一个 \(1\)。交叉熵读取真实类别 \(c\) 的概率，单样本损失与批次损失分别为
 
@@ -133,25 +131,36 @@ p_k=\frac{\exp(s_k)}{\sum_{j=0}^{C-1}\exp(s_j)}
 
 对批量矩阵 \(A\)，用 \(dL=\langle\nabla_A L,dA\rangle_F\) 读出与 \(A\) 同形状的梯度。这里的 Frobenius 内积将两个矩阵逐元素相乘再求和。
 
-仿射层、ReLU 和输出端的损失计算都用类实现。`forward` 计算输出，并保存当前批次反向传播需要的值。`backward` 用这些值计算损失对运算输入的梯度，再将梯度传给上一层。有参数的仿射层还会保存权重与偏置的梯度。
-
 ### 4.3 Softmax 与交叉熵的实现
 
-`softmax` 计算类别概率，`cross_entropy_error` 计算交叉熵，`SoftmaxWithLoss` 组织这两项计算并缓存反向传播需要的概率和标签。类与函数的组织方式沿用 [bp.py](https://github.com/lixiaojun2914/code/blob/master/machine_learning/bp.py)。
+#### 4.3.1 对 logits 求梯度
 
-交叉熵函数直接接收 logits。将 4.1 中的概率公式代入损失。对平移后的得分 \(\boldsymbol s\)，单样本损失为
+将 softmax 代入单样本损失 \(-\log p_c\)，展开对数得到
 
 \[
-\ell=\log\Bigl(\sum_{j=0}^{C-1}\exp(s_j)\Bigr)-s_c
+\ell=\log\Bigl(\sum_{j=0}^{C-1}\exp(z_j)\Bigr)-z_c
 \]
 
-代码用 `np.logaddexp.reduce` 计算第一项。即使真实类别的 softmax 概率在浮点计算中舍入为 \(0\)，仍可以从其得分计算损失。例如 logits 为 \((1000,0,0,0,-1000)\)、真实类别为 \(4\) 时，损失约为 \(2000\)。
-
-对单个样本求 logits 的梯度时，可以直接使用平移前的得分，因为平移前后的损失相同。第一项的梯度是概率向量 \(\boldsymbol p\)，第二项的梯度是真实类别对应的独热向量 \(-\boldsymbol y\)。将各样本的梯度按行排列并计入批次平均，得到传回输出层的梯度。
+第一项对 \(z_k\) 的导数是 \(p_k\)，所以对整个 logits 向量的梯度为 \(\boldsymbol p\)。第二项的梯度为 \(-\boldsymbol y\)，其中 \(\boldsymbol y\) 是类别 \(c\) 的独热标签。将各样本的梯度按行排列并计入批次平均，得到传回输出层的梯度。
 
 \[
 \nabla_{Z_3}L=\frac{P-Y}{N}
 \]
+
+#### 4.3.2 NumPy 实现中的数值稳定性
+
+`softmax` 计算类别概率，`cross_entropy_error` 计算交叉熵，`SoftmaxWithLoss` 组织这两项计算并缓存反向传播需要的概率和标签。类与函数的组织方式沿用 [bp.py](https://github.com/lixiaojun2914/code/blob/master/machine_learning/bp.py)。
+
+对于 `float64`，`np.exp` 的输入超过约 \(709.78\) 时会向上溢出为 `inf`，归一化时的 `inf / inf` 会得到 `nan`。Softmax 的分子和分母同乘 \(\exp(-m)\)，概率保持相同。
+
+\[
+\frac{\exp(z_k)}{\sum_j\exp(z_j)}
+=\frac{\exp(z_k-m)}{\sum_j\exp(z_j-m)}
+\]
+
+代码沿类别轴逐样本取 \(m=\max_j z_j\)。对有限 logits，平移后的指数参数至多为零，因此指数运算不会上溢。若改用整个批次的最大值，一行约为 \(-800\) 的 logits 减去全局最大值 \(5\) 后会变成约 \(-805\)，这一行的指数项会全部下溢为零，归一化就会遇到 `0 / 0`。逐样本减最大值保证每行至少有一项是 \(\exp(0)=1\)，所以即使个别项下溢为零，分母也至少为 \(1\)。
+
+交叉熵也使用逐样本平移后的得分。代码用 `np.logaddexp.reduce` 计算指数和的对数，再减去真实类的平移后得分。真实类别的概率即使在浮点计算中下溢为零，损失仍可直接从 logits 得到。例如 logits 为 \((1000,0,0,0,-1000)\)、真实类别为 \(4\) 时，损失约为 \(2000\)。
 
 ~~~python
 def softmax(x):
@@ -401,15 +410,7 @@ print(u * v * sigmoid_v)       # SwiGLU
 
 ### 6.3 Softmax 与类别概率
 
-Softmax 将一组互斥类别的得分转成概率。记整个得分向量为 \(\boldsymbol z\)，最大得分为 \(m=\max(\boldsymbol z)\)。先计算逐元素指数向量 \(\boldsymbol a\)，再除以所有分量之和：
-
-\[
-\boldsymbol a=\exp(\boldsymbol z-m\mathbf 1),
-\qquad
-\boldsymbol p=\frac{\boldsymbol a}{\mathbf 1^\mathsf T\boldsymbol a}.
-\]
-
-分子和分母同乘常数不会改变结果。减去 \(m\) 可以避免大的正数取指数时溢出。得分 \((\ln2,\ln3,\ln5)\) 对应概率 \((0.2,0.3,0.5)\)，若真实类别为第二类，交叉熵就是 \(-\ln0.3\)。这里的归一化发生在同一个样本的类别轴上。
+对一个三分类样本，若 logits 为 \((\ln 2,\ln 3,\ln 5)\)，取指数得到 \((2,3,5)\)。每一项除以三项之和 \(10\)，得到概率 \((0.2,0.3,0.5)\)。预测结果是第三类。若真实类别为第二类，交叉熵就是 \(-\ln 0.3\)。
 
 ## 七、残差连接
 
