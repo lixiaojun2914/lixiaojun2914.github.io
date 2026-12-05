@@ -1,7 +1,7 @@
 ---
 title: "深度学习（三）：Transformer 的基本组件"
 slug: transformer-components
-date: "2026-12-06"
+date: "2026-12-06T01:21:49+08:00"
 draft: false
 description: "用三个词元走完嵌入、自注意力与因果掩码，再用同一组矩阵比较残差支路和归一化。"
 categories:

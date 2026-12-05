@@ -1,7 +1,7 @@
 ---
 title: "深度学习（四）：Transformer 编码器"
 slug: transformer-encoder
-date: "2026-12-06"
+date: "2026-12-06T01:21:50+08:00"
 draft: false
 description: "从一层编码器的输入和输出出发，用双向自注意力、逐位置前馈网络和填充掩码完成一个上下文实验。"
 categories:

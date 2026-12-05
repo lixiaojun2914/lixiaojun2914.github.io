@@ -1,7 +1,7 @@
 ---
 title: "深度学习（五）：Transformer 解码器"
 slug: transformer-decoder
-date: "2026-12-06"
+date: "2026-12-06T01:21:51+08:00"
 draft: false
 description: "从原版解码器的两类注意力走到 decoder-only，核对因果性、交叉注意力和逐词元生成。"
 categories:

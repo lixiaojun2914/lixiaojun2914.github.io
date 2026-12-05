@@ -1,7 +1,7 @@
 ---
 title: "深度学习（六）：现代 LLM 的 Transformer 架构"
 slug: transformer-modern-llm
-date: "2026-12-06"
+date: "2026-12-06T01:21:52+08:00"
 draft: false
 description: "沿仅解码器模型的一次前向传播，对照 Pre-Norm、RMSNorm、RoPE、SwiGLU 和稀疏专家路由。"
 categories:
