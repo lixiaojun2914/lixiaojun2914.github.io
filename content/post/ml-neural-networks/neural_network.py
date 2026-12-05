@@ -249,35 +249,6 @@ def activation_figure():
     save(fig, "activation-curves.svg")
 
 
-def normalize(x, axis, gamma=1., beta=0., eps=1e-5):
-    mean = x.mean(axis=axis, keepdims=True)
-    var = x.var(axis=axis, keepdims=True)
-    return gamma * (x - mean) / np.sqrt(var + eps) + beta
-
-
-def normalization_figure():
-    x = np.array([[1., 3.], [2., 5.], [3., 7.]])
-    other = x.copy()
-    other[1:] = [[10, 10], [11, 11]]
-    bn, ln = normalize(x, 0), normalize(x, 1)
-    bn_other, ln_other = normalize(other, 0), normalize(other, 1)
-    assert not np.allclose(bn[0], bn_other[0])
-    np.testing.assert_allclose(ln[0], ln_other[0])
-    print("BatchNorm first row:", bn[0], "->", bn_other[0])
-    print("LayerNorm first row:", ln[0], "->", ln_other[0])
-    fig, axes = plt.subplots(1, 3, figsize=(8, 3), layout="constrained")
-    for ax, name, array in zip(axes, ("Input", "BatchNorm: by column", "LayerNorm: by row"),
-                               (x, bn, ln)):
-        color = "#eef4fa"
-        ax.imshow(np.zeros_like(array), cmap=matplotlib.colors.ListedColormap([color]))
-        ax.grid(False)
-        for (i, j), value in np.ndenumerate(array):
-            ax.text(j, i, f"{value:.2f}", ha="center", va="center")
-        ax.set(title=name, xticks=[0, 1], xticklabels=["F1", "F2"],
-               yticks=[0, 1, 2], yticklabels=["S1", "S2", "S3"])
-    save(fig, "normalization-axes.svg")
-
-
 def main():
     plt.style.use(ROOT / "blog-figures.mplstyle")
     plt.rcParams["svg.hashsalt"] = "ml-neural-networks"
@@ -303,7 +274,6 @@ def main():
     feature_figure()
     training_figure(runs, x_test, test_classes)
     activation_figure()
-    normalization_figure()
 
 
 if __name__ == "__main__":

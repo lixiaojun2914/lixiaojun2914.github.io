@@ -4,7 +4,7 @@ slug: ml-neural-networks
 date: "2026-12-04"
 lastmod: "2026-12-04"
 draft: false
-description: "从仿射变换和 XOR 出发，用 NumPy 实现五分类网络与 SGD，再介绍激活函数、残差连接与归一化。"
+description: "从仿射变换和 XOR 出发，用 NumPy 实现五分类网络与 SGD，并比较常用激活函数与输出变换。"
 categories:
     - 机器学习与深度学习
 tags:
@@ -13,7 +13,7 @@ tags:
     - NumPy
 ---
 
-全连接层反复使用同一个式子 \(z=Wx+b\)。如果只将这样的层叠起来，整个模型仍可写成一次仿射变换。本文用 XOR 分类说明这个限制，再加入激活函数，用 NumPy 写出前向传播、反向传播和 SGD，并在五分类数据上检验模型。最后介绍残差连接，以及 BatchNorm 与 LayerNorm 怎样处理一批数据。
+全连接层反复使用同一个式子 \(z=Wx+b\)。如果只将这样的层叠起来，整个模型仍可写成一次仿射变换。本文用 XOR 分类说明这个限制，再加入激活函数，用 NumPy 写出前向传播、反向传播和 SGD，并在五分类数据上检验模型。最后比较常用的激活函数、门控与输出变换。
 
 ## 一、从仿射变换到全连接层
 
@@ -441,56 +441,7 @@ print(u * v * sigmoid_v)       # SwiGLU
 
 对一个三分类样本，若 logits 为 \((\ln 2,\ln 3,\ln 5)\)，取指数得到 \((2,3,5)\)。每一项除以三项之和 \(10\)，得到概率 \((0.2,0.3,0.5)\)。预测结果是第三类。若真实类别为第二类，交叉熵就是 \(-\ln 0.3\)。
 
-## 七、残差连接
-
-残差块将输出写为 \(y=x+F(x)\)。输入 \(x\) 经恒等支路传到加法节点，\(F(x)\) 经变换支路传到同一节点。如果形状不同，可以用投影 \(P(x)\) 对齐，得到 \(y=P(x)+F(x)\)。
-
-![输入分成恒等支路和变换支路，两条支路在加法节点合并](residual-block.svg)
-
-上支路直接传递输入，下支路学习改变量。若 \(F(x)=0\)，块就实现恒等映射。在恒等支路的情形，设 \(g=\nabla_y L\)，\(D_x F\) 是 \(F\) 对输入的分母布局雅可比矩阵，则
-
-\[
-\nabla_x L=(I+D_x F)g=g+(D_x F)g.
-\]
-
-第一项来自恒等支路，梯度可以直接传回。第二项来自变换支路。两项仍可能相互抵消，实际梯度大小取决于 \(F\) 和上游梯度。见 [ResNet 原论文](https://arxiv.org/abs/1512.03385)。
-
-## 八、BatchNorm 与 LayerNorm
-
-前一层的输出会成为后一层的输入。若这些数值的中心或尺度随训练变化，后一层接收到的输入也会变化。归一化先按选定范围重新中心化、调整尺度，再由可学习的参数决定传给下一层的数值范围。
-
-两种归一化都先减去均值，除以带有稳定常数 \(\varepsilon\) 的标准差，再用可学习的 \(\gamma,\beta\) 缩放和移动结果。
-
-\[
-\widehat x=\frac{x-\mu}{\sqrt{v+\varepsilon}},\qquad y=\gamma\widehat x+\beta.
-\]
-
-区别在于均值 \(\mu\) 和方差 \(v\) 的统计范围。设全连接层输入 \(X\) 有 \(N\) 行样本、\(D\) 列特征。
-
-| 方法 | 训练时 | 推理时 |
-| --- | --- | --- |
-| BatchNorm | 每列特征跨批次样本统计，沿轴 \(0\) 计算。 | 通常使用训练中累计的运行均值和方差。见 [BatchNorm 原论文](https://proceedings.mlr.press/v37/ioffe15.html)。 |
-| LayerNorm | 对每行样本的特征统计，在此例中沿轴 \(1\) 计算。 | 对当前样本的同一组特征重新统计。见 [LayerNorm 原论文](https://arxiv.org/abs/1607.06450)。 |
-
-取 \(\gamma=1,\beta=0\)。第二幅图中每列各用一组统计量，第三幅图中每行各用一组统计量。
-
-![同一三行两列矩阵分别按列和按行归一化的结果](normalization-axes.svg)
-
-~~~python
-def normalize(x, axis, gamma=1., beta=0., eps=1e-5):
-    mean = x.mean(axis=axis, keepdims=True)
-    var = x.var(axis=axis, keepdims=True)
-    return gamma * (x - mean) / np.sqrt(var + eps) + beta
-
-x = np.array([[1., 3.], [2., 5.], [3., 7.]])
-other = np.array([[1., 3.], [10., 10.], [11., 11.]])
-print(normalize(x, axis=0)[0], normalize(other, axis=0)[0])
-print(normalize(x, axis=1)[0], normalize(other, axis=1)[0])
-~~~
-
-第一行的输入始终是 \((1,3)\)。只换同批其余样本，使用当前批次统计量的 BatchNorm 会把第一行的输出从约 \((-1.225,-1.225)\) 改为 \((-1.408,-1.405)\)，LayerNorm 的结果仍约为 \((-1,1)\)。此代码演示统计轴，BatchNorm 的运行统计量需在训练时另外维护。前面的五分类实验使用小批量 SGD，网络里未加入归一化层。
-
-## 九、实验复现
+## 七、实验复现
 
 运行环境为 Apple Silicon Mac 的 CPU，Python 3.12.16、NumPy 2.5.5 和 Matplotlib 3.11.2。下载 [neural_network.py](neural_network.py) 与 [绘图样式](blog-figures.mplstyle) 到同一目录，执行：
 
@@ -498,4 +449,4 @@ print(normalize(x, axis=1)[0], normalize(other, axis=1)[0])
 python neural_network.py
 ~~~
 
-脚本用固定随机种子初始化权重和打乱样本，核对增广矩阵、XOR 分隔平面与反向传播的梯度，并输出训练和归一化结果。四张数值实验图写入脚本所在目录。
+脚本用固定随机种子初始化权重和打乱样本，核对增广矩阵、XOR 分隔平面与反向传播的梯度，并输出五分类的训练与测试结果。三张实验图写入脚本所在目录。
