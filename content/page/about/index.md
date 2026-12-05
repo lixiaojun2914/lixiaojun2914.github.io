@@ -23,7 +23,7 @@ comments: false
 - [从 inode 编号找到 ext4 的数据块](/p/linux-ext4-disk-layout/)
 - [从 chmod 和 umask 到 VFS 权限检查](/p/linux-file-permissions/)
 
-博客还会陆续记录 Linux 与网络、数学基础、机器学习与深度学习、Agent 工程、容器与 Kubernetes，以及数据结构与算法。想看整体计划，可以读[博客建设与写作计划](/p/blog-roadmap/)。找已发布的文章，可以从[归档](/archives/)或[分类](/categories/)进入。
+博客还会陆续记录 Linux 与网络、数学基础、深度学习、Agent 工程、容器与 Kubernetes，以及数据结构与算法。想看整体计划，可以读[博客建设与写作计划](/p/blog-roadmap/)。找已发布的文章，可以从[归档](/archives/)或[分类](/categories/)进入。
 
 ## 二、订阅与交流
 

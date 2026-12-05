@@ -1,12 +1,12 @@
 ---
-title: "机器学习算法（一）：损失函数的定义、性质与比较"
+title: "深度学习（一）：损失函数的定义、性质与比较"
 slug: ml-loss-functions
 date: "2026-11-30"
 lastmod: "2026-12-02"
 draft: false
 description: "从回归与分类到分布比较，介绍常见损失的定义、导数与取舍。"
 categories:
-    - 机器学习与深度学习
+    - 深度学习
 tags:
     - 机器学习
     - 损失函数

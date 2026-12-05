@@ -1,12 +1,12 @@
 ---
-title: "机器学习算法（二）：神经网络与激活函数"
+title: "深度学习（二）：神经网络与激活函数"
 slug: ml-neural-networks
 date: "2026-12-04"
 lastmod: "2026-12-04"
 draft: false
 description: "从仿射变换和 XOR 出发，用 NumPy 实现五分类网络与 SGD，并比较常用激活函数与输出变换。"
 categories:
-    - 机器学习与深度学习
+    - 深度学习
 tags:
     - 机器学习
     - 神经网络
