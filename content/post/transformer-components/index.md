@@ -217,15 +217,64 @@ RMSNorm 用的二阶矩满足 \(\operatorname{mean}(x^2)=\sigma^2+\mu^2\)。忽�
 
 ### 4.3 归一化在残差加法的哪一边
 
+记 \(\mathcal N\) 为归一化，\(F\) 为注意力或前馈变换。两种写法的输入和输出形状相同。
+
 \[
-y_{\mathrm{pre}}=x+F(\operatorname{Norm}(x)),
+y_{\mathrm{pre}}=x+F(\mathcal N(x)),
 \qquad
-y_{\mathrm{post}}=\operatorname{Norm}(x+F(x))
+y_{\mathrm{post}}=\mathcal N(x+F(x))
 \]
 
 ![Pre-Norm 的归一化只在变换支路上，Post-Norm 的归一化位于加法之后](residual-norm-placement.svg)
 
-Pre-Norm 的恒等支路直达子层输出。Post-Norm 在两路相加后做归一化，反向传播时，传回两路的梯度都要先经过它。这个位置差别会影响深层训练中的梯度。原版 Transformer 采用 Post-Norm，后面的现代 LLM 篇会从真实模型看 Pre-Norm 的放置。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS1) · [归一化位置的研究](https://proceedings.mlr.press/v119/xiong20b.html)
+#### 4.3.1 反向传播先经过哪里
+
+从图中的输出向左读。沿用 4.1 的分母布局，以 \(D_f(a)\) 表示 \(f\) 在输入 \(a\) 处的导数矩阵，以 \(g_y\) 表示上游梯度。Pre-Norm 先经过加法节点，两条支路各收到一份 \(g_y\)。变换支路先反传过 \(F\)，再反传过 \(\mathcal N\)。Post-Norm 先反传过 \(\mathcal N\)，加法节点把所得梯度分给两条支路。按链式法则，两种输入梯度分别为
+
+\[
+\begin{aligned}
+g_x^{\mathrm{pre}}
+&=g_y+D_{\mathcal N}(x)D_F(\mathcal N(x))g_y,\\
+g_x^{\mathrm{post}}
+&=(I+D_F(x))D_{\mathcal N}(x+F(x))g_y.
+\end{aligned}
+\]
+
+把 \(m\) 个 Pre-Norm 子层的导数矩阵连乘，每个因子都是 \(I\) 加上变换支路的导数。展开时，从每个因子取 \(I\) 得到一项完整的恒等映射。它把堆叠末端的上游梯度原样传回输入，其他项仍可与它相消或叠加，因此总梯度的范数没有由此得到正下界。Post-Norm 每层的两条反传支路都要经过该层的归一化。跨层连乘时，这些归一化矩阵与各层的残差导数交替出现。
+
+#### 4.3.2 LayerNorm 怎样改变梯度
+
+取一个位置的 \(d\) 维特征 \(a\)，暂略可学习缩放和平移。设 \(P=I-\mathbf 1\mathbf 1^\mathsf T/d\) 为中心化矩阵，\(c=Pa\)，\(s=\sqrt{c^\mathsf T c/d+\varepsilon}>0\)，\(u=c/s\)。对中心化和平方根分别求微分，再代入商的求导公式。
+
+\[
+\begin{aligned}
+\mathrm dc&=P\,\mathrm da,\\
+\mathrm ds&=\frac{c^\mathsf T\mathrm dc}{d\,s}
+=\frac{c^\mathsf T\mathrm da}{d\,s},\\
+\mathrm du&=\frac{\mathrm dc}{s}-\frac{c}{s^2}\,\mathrm ds\\
+&=\frac{1}{s}\left(P-\frac{uu^\mathsf T}{d}\right)\mathrm da.
+\end{aligned}
+\]
+
+第二行用了 \(c^\mathsf T P=c^\mathsf T\)。最后一行的系数矩阵对称，在分母布局下仍是同一个矩阵。将它乘以全一向量 \(\mathbf 1\)，结果为零。乘以非零的 \(c\)，得到 \((\varepsilon/s^3)c\)，所以径向分量只在 \(\varepsilon=0\) 时被完全消去。与这两个方向都正交的分量乘以 \(1/s\)，当 \(s<1\) 时会放大。
+
+例如取 \(x=(1,0,-1)^\mathsf T\)、\(F(a)=2a\)、\(\varepsilon=10^{-5}\) 和 \(g_y=\mathbf 1\)。两种结构的 LayerNorm 输入分别为 \(x\) 和 \(3x\)，但它们都会消去均值方向。Pre-Norm 的变换支路传回零，恒等支路传回 \((1,1,1)^\mathsf T\)。Post-Norm 在到达加法节点前就把 \(g_y\) 变为零，所以两条支路传回的都是零。
+
+原版 Transformer 用 Post-Norm 和学习率预热。Xiong 等人在其初始化假设下发现，原版 Post-Norm 结构靠近输出层的参数梯度在初始化时偏大。预热让训练以较小的学习率起步，限制早期的更新幅度。这个结果依赖具体的初始化和模型结构，单个 LayerNorm 的 \(1/s\) 无法给出通用的预热要求或可训练深度。[Transformer 原论文](https://arxiv.org/html/1706.03762#S5.SS3) · [归一化位置与预热](https://proceedings.mlr.press/v119/xiong20b.html)
+
+#### 4.3.3 残差流的尺度与归一化变体
+
+Pre-Norm 的主干不断累加更新 \(\Delta_\ell=F_\ell(\mathcal N(x_\ell))\)，因此 \(x_m=x_0+\sum_{\ell=0}^{m-1}\Delta_\ell\)。若 \(x_0\) 固定，各层更新零均值、互不相关且有相近的期望平方范数，展开平方后交叉项的期望为零，\(\mathbb E\|x_m\|^2\) 随层数近似线性增长，范数的均方根按 \(\sqrt m\) 增长。方向一致的更新可以累加得更快，反向更新也可以抵消。若主干尺度增长而单层更新幅度相近，后续层的更新相对于主干就会变小。
+
+GPT-2 在堆叠末尾、词表投影之前加了一次归一化，用来控制预测头的输入尺度。来自预测头的梯度也会经过这次归一化，随后才进入各子层的反传路径。[GPT-2 模型实现](https://github.com/openai/gpt-2/blob/master/src/model.py#L147-L155)
+
+| 结构 | 单个残差子层 | 归一化作用的位置 |
+| --- | --- | --- |
+| DeepNorm | \(\operatorname{LN}(\alpha x+F(x))\) | 缩放恒等支路后相加，再归一化 |
+| Gemma 2 | \(x+\mathcal N_{\mathrm{out}}(F(\mathcal N_{\mathrm{in}}(x)))\) | 变换支路的输入和输出各做一次 RMSNorm |
+| OLMo 2 | \(x+\operatorname{RMSNorm}(F(x))\) | 只看残差支路结构时，在变换之后、加法之前做 RMSNorm |
+
+DeepNorm 保留加法之后的 LayerNorm，并将残差缩放与部分权重的初始化缩放配合使用。论文在其机器翻译设置中训练到了 1,000 层。Gemma 2 和 OLMo 2 都保留直达加法节点的恒等支路，归一化控制的是加回主干的更新，累加后的主干仍可改变尺度。OLMo 2 的报告还单独讨论了对查询和键的归一化。[DeepNet](https://arxiv.org/html/2203.00555) · [Gemma 2](https://arxiv.org/html/2408.00118#S2) · [OLMo 2](https://arxiv.org/html/2501.00656#S3.SS3.SSS2)
 
 ## 五、实验复现
 
@@ -259,7 +308,7 @@ for visible in (None, mask):
     print("weights:", weights, "output:", output)
 ~~~
 
-在 Apple Silicon Mac 上用 Python 3.12.16、NumPy 2.5.5、Matplotlib 3.11.2 运行 [components.py](components.py)，即可打印 BPE、注意力、位置旋转与归一化的中间结果并生成本文十张图。RoPE 手算中的理论零值在浮点输出里可能显示为 \(10^{-16}\) 量级的小数。
+在 Apple Silicon Mac 上用 Python 3.12.16、NumPy 2.5.5、Matplotlib 3.11.2 运行 [components.py](components.py)，即可打印 BPE、注意力、位置旋转与归一化的中间结果并生成本文十张图。RoPE 手算中的理论零值在浮点输出里可能显示为 \(10^{-16}\) 量级的小数。4.3 的梯度示例打印前舍入到小数点后 12 位，以显示理论上的零分量。
 
 ~~~bash
 python components.py

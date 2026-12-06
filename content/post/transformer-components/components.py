@@ -191,11 +191,30 @@ def normalization_demo():
            changed_batch=normalize(changed, 0, eps=eps)[0],
            changed_layer=normalize(changed, 1, eps=eps)[0],
            changed_rms=normalize(changed, 1, False, eps)[0])
-    x = X[0]  # shape: (2,)
-    u = normalize(x, 0, eps=eps)  # shape: (2,)
-    post_input = x + 2*x  # shape: (2,)
-    report(u=u, pre_update=2*u, pre=x + 2*u,
-           post_input=post_input, post=normalize(post_input, 0, eps=eps))
+    x = np.array([1., 0., -1.])  # shape: (3,)
+    ones = np.ones_like(x)  # shape: (3,)
+    g_y = ones.copy()  # shape: (3,)
+    identity = np.eye(x.size)  # shape: (3, 3)
+    P = identity - np.outer(ones, ones) / x.size  # shape: (3, 3)
+    D_F = 2 * identity  # shape: (3, 3)
+
+    def layer_norm_derivative(a):
+        c = P @ a  # shape: (3,)
+        s = np.sqrt(c @ c / a.size + eps)
+        u = c / s  # shape: (3,)
+        return (P - np.outer(u, u) / a.size) / s  # shape: (3, 3)
+
+    post_input = x + 2 * x  # shape: (3,)
+    pre_branch = layer_norm_derivative(x) @ D_F @ g_y  # shape: (3,)
+    post_at_add = layer_norm_derivative(post_input) @ g_y  # shape: (3,)
+    g_pre = g_y + pre_branch  # shape: (3,)
+    g_post = (identity + D_F) @ post_at_add  # shape: (3,)
+    report(pre_input=x, post_input=post_input, g_y=g_y)
+    # 四舍五入至小数点后 12 位，去掉理论零值的浮点尾差。
+    report(pre_branch=pre_branch.round(12), post_at_add=post_at_add.round(12),
+           g_pre=g_pre.round(12), g_post=g_post.round(12))
+    np.testing.assert_allclose(g_pre, g_y, atol=1e-12)
+    np.testing.assert_allclose(g_post, 0., atol=1e-12)
 
 
 def save(fig, filename):
