@@ -74,27 +74,116 @@ def tokenization_demo():
 
 
 def softmax(scores):
-    shifted = scores - scores.max(axis=-1, keepdims=True)
-    unnormalized = np.exp(shifted)
+    shifted = scores - scores.max(axis=-1, keepdims=True)  # shape: (查询数, 键数)
+    unnormalized = np.exp(shifted)  # shape: 与 shifted 相同
     return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
 
 
 def attention(q, k, v, mask=None):
-    scores = q @ k.T / np.sqrt(q.shape[-1])
+    scores = q @ k.T / np.sqrt(q.shape[-1])  # shape: (查询数, 键数)
     if mask is not None:
         scores = np.where(mask, scores, -np.inf)
-    weights = softmax(scores)
-    return weights, weights @ v
+    weights = softmax(scores)  # shape: 与 scores 相同
+    return scores, weights, weights @ v
 
 
-def rotate(x, angle):
+def rotation(angle):
     cosine, sine = np.cos(angle), np.sin(angle)
-    return np.array([[cosine, -sine], [sine, cosine]]) @ x
+    return np.array([[cosine, -sine], [sine, cosine]])  # shape: (2, 2)
 
 
 def normalize(x, axis, center=True, eps=1e-5):
-    centered = x - x.mean(axis=axis, keepdims=True) if center else x
+    centered = x - x.mean(axis=axis, keepdims=True) if center else x  # shape: 与 x 相同
     return centered / np.sqrt(np.mean(centered**2, axis=axis, keepdims=True) + eps)
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def attention_demo():
+    X = np.array([[1., 0.], [0., 1.], [1., 1.]])  # shape: (3, 2)
+    I = np.eye(2)  # shape: (2, 2)
+    W_O = np.vstack((I, I))  # shape: (4, 2)
+    outputs = []
+    for W_Q, W_K, W_V in ((I, I, np.diag([2., 1.])), (-I, I, I)):  # each: (2, 2)
+        Q, K, V = X @ W_Q, X @ W_K, X @ W_V  # each: (3, 2)
+        S, P, O = attention(Q, K, V)  # shapes: (3, 3), (3, 3), (3, 2)
+        weighted = P[1, :, None] * V  # shape: (3, 2)
+        report(query=Q[1], keys=K, values=V, dot_products=Q[1] @ K.T,
+               scores=S[1], weights=P[1], weighted=weighted, output=O[1])
+        outputs.append(O[1])
+    joined = np.concatenate(outputs)  # shape: (4,)
+    report(concatenated=joined, projected=joined @ W_O)
+    scores = np.array([[1., 0.], [8., 0.]])  # shape: (2, 2)
+    p = softmax(scores)[:, 0]  # shape: (2,)
+    report(winning_probability=p, derivative=p * (1 - p))
+
+
+def mask_demo():
+    Q = np.array([[1., 0.], [0., 1.], [1., 1.]])  # shape: (3, 2)
+    K = Q.copy()  # shape: (3, 2)
+    V = np.array([[2., 0.], [0., 1.], [2., 1.]])  # shape: (3, 2)
+    M = np.tril(np.ones((3, 3), dtype=bool))  # shape: (3, 3)
+    S, P, O = attention(Q, K, V, M)  # shapes: (3, 3), (3, 3), (3, 2)
+    report(mask=M, scores=S[1], weights=P[1], weighted=P[1, :, None] * V, output=O[1])
+
+
+def position_demo():
+    e = np.array([1., 0.])  # shape: (2,)
+    A = np.array([[0., 0.], [.5, -.5]])  # shape: (2, 2)
+    report(absolute=A + e)
+    q, k = e, e.copy()  # each: (2,)
+    theta = np.pi / 4
+    for i, j in ((1, 2), (3, 4)):
+        R_i, R_j = rotation(i * theta), rotation(j * theta)  # each: (2, 2)
+        q_rot, k_rot = R_i @ q, R_j @ k  # each: (2,)
+        relative = q @ rotation((j - i) * theta) @ k  # shape: ()
+        direct = q_rot @ k_rot  # shape: ()
+        report(i=i, j=j, query=q_rot, key=k_rot, direct=direct, relative=relative)
+        np.testing.assert_allclose(direct, relative)
+
+
+def cls_demo():
+    q = np.array([[1., 0.]])  # shape: (1, 2)
+    K = np.array([[0., 0.], [1., 0.], [0., 1.]])  # shape: (3, 2)
+    V = np.array([[0., 0.], [2., 0.], [0., 4.]])  # shape: (3, 2)
+    C = np.eye(2)  # shape: (2, 2)
+    S, P, H = attention(q, K, V)  # shapes: (1, 3), (1, 3), (1, 2)
+    logits = H @ C  # shape: (1, 2)
+    report(scores=S[0], weights=P[0], weighted=P[0, :, None] * V, readout=H[0],
+           logits=logits[0], predicted=int(logits[0].argmax()))
+
+
+def residual_demo():
+    g_n = 1.
+    for n in (1, 20):
+        report(layers=n, plain=g_n * .5**n, residual=g_n * (1 - .01)**n)
+    report(cancelled=1 + (-1.))
+
+
+def normalization_demo():
+    X = np.array([[1., 3.], [2., 5.], [4., 6.]])  # shape: (3, 2)
+    eps = 1e-5
+    report(batch_mean=X.mean(axis=0), batch_var=X.var(axis=0),
+           batch_first=normalize(X, 0, eps=eps)[0],
+           layer_mean=X[0].mean(), layer_var=X[0].var(),
+           layer_first=normalize(X, 1, eps=eps)[0],
+           rms_square=np.mean(X[0]**2), rms_first=normalize(X, 1, False, eps)[0])
+    changed = X.copy()  # shape: (3, 2)
+    changed[1:] += 8
+    report(changed_mean=changed.mean(axis=0), changed_var=changed.var(axis=0),
+           changed_batch=normalize(changed, 0, eps=eps)[0],
+           changed_layer=normalize(changed, 1, eps=eps)[0],
+           changed_rms=normalize(changed, 1, False, eps)[0])
+    x = X[0]  # shape: (2,)
+    u = normalize(x, 0, eps=eps)  # shape: (2,)
+    post_input = x + 2*x  # shape: (2,)
+    report(u=u, pre_update=2*u, pre=x + 2*u,
+           post_input=post_input, post=normalize(post_input, 0, eps=eps))
 
 
 def save(fig, filename):
@@ -273,15 +362,16 @@ def norm_figure():
 
 def rotation_figure(q, k):
     fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.1), layout="constrained")
-    cases = ((rotate(q, .3), rotate(k, .7), "Rotate both by position"),
-             (q, rotate(k, .4), "Subtract the query's rotation"))
+    theta = np.pi / 4
+    cases = ((rotation(theta) @ q, rotation(2 * theta) @ k, "Rotate both by position"),
+             (q, rotation(theta) @ k, "Subtract the query's rotation"))
     for ax, (q_vec, k_vec, title) in zip(axes, cases):
         ax.axhline(0, color="#d2dbe6", lw=1)
         ax.axvline(0, color="#d2dbe6", lw=1)
         for vec, color, label in ((q_vec, BLUE, "query"), (k_vec, GREEN, "key")):
             arrow(ax, 0, 0, *vec, color)
             ax.text(vec[0] + .12, vec[1] + .12, label, color=color, fontweight="bold")
-        ax.set(xlim=(-.6, 4.1), ylim=(-.5, 2.9), aspect="equal", title=title)
+        ax.set(xlim=(-.2, 1.43), ylim=(-.2, 1.26), aspect="equal", title=title)
         ax.set_xticks([])
         ax.set_yticks([])
         ax.spines[:].set_visible(False)
@@ -295,8 +385,8 @@ def main():
     text, tokens, ids, embedding, x = tokenization_demo()  # E: (4, 2), X: (3, 2)
     v = x @ np.diag([2., 1.])
     mask = np.tril(np.ones((len(x), len(x)), dtype=bool))
-    full_weights, full = attention(x, x, v)
-    causal_weights, causal = attention(x, x, v, mask)
+    _, full_weights, full = attention(x, x, v)
+    _, causal_weights, causal = attention(x, x, v, mask)
     t = np.exp(1 / np.sqrt(2))
     np.testing.assert_allclose(full_weights[1], [1 / (1 + 2*t), t / (1 + 2*t), t / (1 + 2*t)])
     np.testing.assert_allclose(full[1], [2*(1 + t) / (1 + 2*t), 2*t / (1 + 2*t)])
@@ -307,11 +397,9 @@ def main():
     p = softmax(np.array([[1., 0.], [8., 0.]]))[:, 0]
     np.testing.assert_allclose(p * (1 - p), [.19661193, .00033524], rtol=2e-5)
 
-    q, k = np.array([1., 2.]), np.array([3., -1.])
-    np.testing.assert_allclose(rotate(q, .3) @ rotate(k, .7), q @ rotate(k, .4))
     first_axis = np.array([1., 0.])
     for left, right in ((1, 2), (3, 4)):
-        dot = rotate(first_axis, left * np.pi / 4) @ rotate(first_axis, right * np.pi / 4)
+        dot = (rotation(left * np.pi / 4) @ first_axis) @ (rotation(right * np.pi / 4) @ first_axis)
         np.testing.assert_allclose(dot, np.sqrt(2) / 2)
     np.testing.assert_allclose(.5**20, 9.5367431640625e-7)
     np.testing.assert_allclose(.99**20, .8179069375972308)
@@ -326,15 +414,14 @@ def main():
     np.testing.assert_allclose(normalize(a + 2, 1), normalize(a, 1))
     assert not np.allclose(normalize(a + 2, 1, False), normalize(a, 1, False))
 
-    print(f"Query 1 unmasked: {full_weights[1].round(4)} -> {full[1].round(4)}")
-    print(f"Query 1 causal:   {causal_weights[1].round(4)} -> {causal[1].round(4)}")
-    print("First row, BatchNorm / LayerNorm / RMSNorm:",
-          batch[0].round(4), normalize(a, 1)[0].round(4), normalize(a, 1, False)[0].round(4))
+    for demo in (attention_demo, mask_demo, position_demo, cls_demo, residual_demo, normalization_demo):
+        print(f"\n{demo.__name__}")
+        demo()
     embedding_figure(text, tokens, ids, embedding, x)
     content_figure(full_weights[1])
     heads_figure()
     attention_figure(full_weights, causal_weights)
-    rotation_figure(q, k)
+    rotation_figure(first_axis, first_axis)
     cls_figure()
     statistics_figure(a)
     gradient_figure()

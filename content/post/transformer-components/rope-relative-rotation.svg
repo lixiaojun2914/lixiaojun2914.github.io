@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="559.91952pt" height="232.016501pt" viewBox="0 0 559.91952 232.016501" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="521.53142pt" height="243.11952pt" viewBox="0 0 521.53142 243.11952" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
@@ -20,18 +20,18 @@
  </defs>
  <g id="figure_1">
   <g id="patch_1">
-   <path d="M 0 232.016501 
-L 559.91952 232.016501 
-L 559.91952 0 
-L 0 0 
+   <path d="M -0 243.11952 
+L 521.53142 243.11952 
+L 521.53142 0 
+L -0 0 
 z
 " style="fill: #ffffff"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 12.96 219.056501 
-L 276.95952 219.056501 
-L 276.95952 28.078125 
+    <path d="M 12.96 230.15952 
+L 238.57142 230.15952 
+L 238.57142 28.078125 
 L 12.96 28.078125 
 z
 " style="fill: #ffffff"/>
@@ -39,27 +39,27 @@ z
    <g id="matplotlib.axis_1"/>
    <g id="matplotlib.axis_2"/>
    <g id="line2d_1">
-    <path d="M 12.96 190.971446 
-L 276.95952 190.971446 
-" clip-path="url(#pe11fb98aa7)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
+    <path d="M 12.96 202.477137 
+L 238.57142 202.477137 
+" clip-path="url(#p06fb107fcd)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
    </g>
    <g id="line2d_2">
-    <path d="M 46.662066 219.056501 
-L 46.662066 28.078125 
-" clip-path="url(#pe11fb98aa7)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
+    <path d="M 40.642383 230.15952 
+L 40.642383 28.078125 
+" clip-path="url(#p06fb107fcd)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
    </g>
    <g id="patch_3">
-    <path d="M 46.662066 190.971446 
-Q 56.893342 129.010388 66.887825 68.483356 
+    <path d="M 40.642383 202.477137 
+Q 89.578385 153.541135 137.486646 105.632874 
 " style="fill: none; stroke: #315dba; stroke-width: 1.3; stroke-linecap: round"/>
-    <path d="M 64.262873 72.104078 
-L 66.887825 68.483356 
-L 68.209431 72.755751 
+    <path d="M 133.244005 107.047088 
+L 137.486646 105.632874 
+L 136.072432 109.875515 
 " style="fill: none; stroke: #315dba; stroke-width: 1.3; stroke-linecap: round"/>
    </g>
    <g id="text_1">
     <!-- query -->
-    <g style="fill: #315dba" transform="translate(73.865031 60.308917) scale(0.1 -0.1)">
+    <g style="fill: #315dba" transform="translate(155.123816 87.995704) scale(0.1 -0.1)">
      <defs>
       <path id="DejaVuSans-Bold-54" d="M 2181 2772 
 Q 1825 2772 1636 2509 
@@ -178,17 +178,17 @@ z
     </g>
    </g>
    <g id="patch_4">
-    <path d="M 46.662066 190.971446 
-Q 129.196861 158.173413 210.380952 125.912128 
+    <path d="M 40.642383 202.477137 
+Q 40.642383 133.27118 40.642383 65.518667 
 " style="fill: none; stroke: #117765; stroke-width: 1.3; stroke-linecap: round"/>
-    <path d="M 205.925114 125.53068 
-L 210.380952 125.912128 
-L 207.40229 129.24793 
+    <path d="M 38.642383 69.518667 
+L 40.642383 65.518667 
+L 42.642383 69.518667 
 " style="fill: none; stroke: #117765; stroke-width: 1.3; stroke-linecap: round"/>
    </g>
    <g id="text_2">
     <!-- key -->
-    <g style="fill: #117765" transform="translate(218.472069 118.634967) scale(0.1 -0.1)">
+    <g style="fill: #117765" transform="translate(57.251813 47.455793) scale(0.1 -0.1)">
      <defs>
       <path id="DejaVuSans-Bold-4e" d="M 538 4863 
 L 1656 4863 
@@ -212,7 +212,7 @@ z
    </g>
    <g id="text_3">
     <!-- Rotate both by position -->
-    <g style="fill: #25354a" transform="translate(64.97226 22.078125) scale(0.12 -0.12)">
+    <g style="fill: #25354a" transform="translate(45.77821 22.078125) scale(0.12 -0.12)">
      <defs>
       <path id="DejaVuSans-Bold-35" d="M 2297 2597 
 Q 2675 2597 2839 2737 
@@ -487,9 +487,9 @@ z
   </g>
   <g id="axes_2">
    <g id="patch_5">
-    <path d="M 282.96 219.056501 
-L 546.95952 219.056501 
-L 546.95952 28.078125 
+    <path d="M 282.96 230.15952 
+L 508.57142 230.15952 
+L 508.57142 28.078125 
 L 282.96 28.078125 
 z
 " style="fill: #ffffff"/>
@@ -497,27 +497,27 @@ z
    <g id="matplotlib.axis_3"/>
    <g id="matplotlib.axis_4"/>
    <g id="line2d_3">
-    <path d="M 282.96 190.971446 
-L 546.95952 190.971446 
-" clip-path="url(#p9e4e4d0d57)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
+    <path d="M 282.96 202.477137 
+L 508.57142 202.477137 
+" clip-path="url(#pe7e9bcd672)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
    </g>
    <g id="line2d_4">
-    <path d="M 316.662066 219.056501 
-L 316.662066 28.078125 
-" clip-path="url(#p9e4e4d0d57)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
+    <path d="M 310.642383 230.15952 
+L 310.642383 28.078125 
+" clip-path="url(#pe7e9bcd672)" style="fill: none; stroke: #d2dbe6; stroke-linecap: square"/>
    </g>
    <g id="patch_6">
-    <path d="M 316.662066 190.971446 
-Q 344.747122 134.801335 372.182177 79.931225 
+    <path d="M 310.642383 202.477137 
+Q 379.84834 202.477137 447.600853 202.477137 
 " style="fill: none; stroke: #315dba; stroke-width: 1.3; stroke-linecap: round"/>
-    <path d="M 368.604468 82.614506 
-L 372.182177 79.931225 
-L 372.182177 84.403361 
+    <path d="M 443.600853 200.477137 
+L 447.600853 202.477137 
+L 443.600853 204.477137 
 " style="fill: none; stroke: #315dba; stroke-width: 1.3; stroke-linecap: round"/>
    </g>
    <g id="text_4">
     <!-- query -->
-    <g style="fill: #315dba" transform="translate(379.57259 71.890811) scale(0.1 -0.1)">
+    <g style="fill: #315dba" transform="translate(465.663727 185.867707) scale(0.1 -0.1)">
      <use xlink:href="#DejaVuSans-Bold-54"/>
      <use xlink:href="#DejaVuSans-Bold-58" transform="translate(71.578125 0)"/>
      <use xlink:href="#DejaVuSans-Bold-48" transform="translate(142.765625 0)"/>
@@ -526,17 +526,17 @@ L 372.182177 84.403361
     </g>
    </g>
    <g id="patch_7">
-    <path d="M 316.662066 190.971446 
-Q 405.203049 184.028988 492.295035 177.200145 
+    <path d="M 310.642383 202.477137 
+Q 359.578385 153.541135 407.486646 105.632874 
 " style="fill: none; stroke: #117765; stroke-width: 1.3; stroke-linecap: round"/>
-    <path d="M 488.150935 175.518943 
-L 492.295035 177.200145 
-L 488.463614 179.506703 
+    <path d="M 403.244005 107.047088 
+L 407.486646 105.632874 
+L 406.072432 109.875515 
 " style="fill: none; stroke: #117765; stroke-width: 1.3; stroke-linecap: round"/>
    </g>
    <g id="text_5">
     <!-- key -->
-    <g style="fill: #117765" transform="translate(500.484445 170.346116) scale(0.1 -0.1)">
+    <g style="fill: #117765" transform="translate(425.123816 87.995704) scale(0.1 -0.1)">
      <use xlink:href="#DejaVuSans-Bold-4e"/>
      <use xlink:href="#DejaVuSans-Bold-48" transform="translate(63.8125 0)"/>
      <use xlink:href="#DejaVuSans-Bold-5c" transform="translate(131.640625 0)"/>
@@ -544,7 +544,7 @@ L 488.463614 179.506703
    </g>
    <g id="text_6">
     <!-- Subtract the query's rotation -->
-    <g style="fill: #25354a" transform="translate(316.06851 22.078125) scale(0.12 -0.12)">
+    <g style="fill: #25354a" transform="translate(296.87446 22.078125) scale(0.12 -0.12)">
      <defs>
       <path id="DejaVuSans-Bold-36" d="M 3834 4519 
 L 3834 3531 
@@ -640,11 +640,11 @@ z
   </g>
  </g>
  <defs>
-  <clipPath id="pe11fb98aa7">
-   <rect x="12.96" y="28.078125" width="263.99952" height="190.978376"/>
+  <clipPath id="p06fb107fcd">
+   <rect x="12.96" y="28.078125" width="225.61142" height="202.081395"/>
   </clipPath>
-  <clipPath id="p9e4e4d0d57">
-   <rect x="282.96" y="28.078125" width="263.99952" height="190.978376"/>
+  <clipPath id="pe7e9bcd672">
+   <rect x="282.96" y="28.078125" width="225.61142" height="202.081395"/>
   </clipPath>
  </defs>
 </svg>

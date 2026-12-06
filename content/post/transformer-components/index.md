@@ -51,7 +51,7 @@ f\sum_{i=0}^{m-2}\mathbf 1\{(s_i,s_{i+1})=(a,b)\}
 
 **第五步，查表。** 对最终的 \(t_0,\ldots,t_{T-1}\) 逐项取编号得到序列 `ids`。按照定义，\(X_{i,:}=E_{v(t_i),:}\)，所以一次索引即可得到所有行，写作 `X = E[ids]`。
 
-### 1.3 例子
+### 1.3 示例
 
 训练语料就下面这一行，共三个词，中间由空格隔开。这个例子按空格预切分，只统计每个词内部的相邻对。空格没有加入词表，也不参与合并。初始词表只有 `h` 和 `m`。
 
@@ -169,97 +169,190 @@ tokenization_demo()
 
 ## 二、自注意力是基于内容的加权汇总
 
-### 2.1 用 Q、K 打分，用 V 汇总
+### 2.1 定义
 
-假设位置 \(i\) 要从序列中读取信息。它先根据自己的内容产生一个查询 \(q_i\)，并与候选位置的键 \(k_j\) 计算匹配分数。分数越大，那个位置提供的值 \(v_j\) 在加权和中的系数就越大。**Q 和 K 决定读哪里、读多少，V 决定读出的内容。**
+给定输入 \(X\in\mathbb R^{T\times d_{\mathrm{model}}}\)，单头自注意力用三组线性投影得到 \(Q=XW_Q\)、\(K=XW_K\)、\(V=XW_V\)。\(Q,K\) 的形状都是 \(T\times d_k\)，\(V\) 的形状为 \(T\times d_v\)。同一个 \(X\) 提供查询、键和值。如果查询来自另一组输入，这一步是交叉注意力。
 
-这里的“相似度”指模型学到的匹配分数。点积既受方向影响，也受向量长度影响。查询和键又来自不同的参数投影，同一对位置交换查询和键的角色后，分数一般会变化。
+记 \(S=QK^\mathsf T/\sqrt{d_k}\)，沿每行做 softmax 得到 \(P\)。\(S,P\) 都有 \(T\) 行 \(T\) 列，行是查询位置，列是键位置。对有限分数，单行概率位于 \((0,1]\)，行和为一。输出 \(O=PV\) 的形状为 \(T\times d_v\)。
 
-对所有位置同时投影。本篇把投影权重写成右乘的形状，因此每一列对应一个输出分量。
+多头注意力用各头的投影参数分别计算 \(O^{(1)},\ldots,O^{(h)}\)，再将它们沿特征维拼接，右乘 \(W_O\in\mathbb R^{hd_v\times d_{\mathrm{model}}}\)。输出宽度回到 \(d_{\mathrm{model}}\)，才能与输入逐元素相加。头数增加会给模型更多组可学习的匹配方式，固定总宽度时每个头通常会更窄。全注意力仍要处理每头 \(T\times T\) 个分数。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS2)
 
-\[
-Q=XW_Q,\qquad K=XW_K,\qquad V=XW_V
-\]
+### 2.2 推导
 
-三路都由同一个 \(X\) 得到，这就是**自**注意力。\(Q\) 和 \(K\) 的每行宽度都是 \(d_k\)，才能做点积。\(V\) 的每行宽度 \(d_v\) 可以单独设定。写成矩阵形式，得到
+**第一步，计算匹配分数。** 矩阵乘法的定义给出 \((QK^\mathsf T)_{ij}=q_i^\mathsf T k_j\)，所以一行就是同一个查询与所有键的打分。点积既受向量方向影响，也受长度影响。由于 Q 和 K 可以有不同的投影，交换两个位置的角色时分数不必相等。
 
-\[
-S=\frac{QK^\mathsf T}{\sqrt{d_k}},
-\qquad P=\operatorname{softmax}_{\mathrm{row}}(S),
-\qquad O=PV
-\]
-
-分数矩阵 \(S\) 的行是查询，列是候选键。沿行归一化后，\(P\) 的一行就是该查询在所有候选位置上的权重分布。\(O\) 的一行是对应的值向量加权和。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS2.SSS1)
-
-### 2.2 手算第二个位置的输出
-
-沿用上节的 \(X\)，取 \(W_Q=W_K=I\)，令 \(W_V=\operatorname{diag}(2,1)\)。从零开始编号，位置 \(1\) 的查询是 \((0,1)\)，它和三个键 \((1,0),(0,1),(1,1)\) 的点积依次为 \(0,1,1\)。记 \(t=\exp(1/\sqrt 2)\)，缩放后归一化得到
-
-\[
-P_{1,:}=\frac{(1,t,t)}{1+2t}
-\approx(0.1978,0.4011,0.4011)
-\]
-
-![第二个位置的查询与三个键匹配，得到的权重分别乘到三个对应的值向量上](attention-content.svg)
-
-图中位置 \(1\) 和 \(2\) 的键给出相同的分数，所以权重相等。它们各自提供 \((0,1)\) 和 \((2,1)\) 两个不同的值，仍会向输出贡献不同的特征。三个贡献相加得到 \(O_{1,:}\approx(1.1978,0.8022)\)。
-
-### 2.3 为什么除以 \(\sqrt{d_k}\)
-
-先看不缩放的点积 \(q^\mathsf T k=\sum_{r=1}^{d_k}q_r k_r\)。作一个解释尺度的简化假设，查询与键的各分量相互独立，均值为零，方差为一。于是每个乘积 \(q_r k_r\) 的均值为零，二阶矩为 \(\mathbb E[q_r^2]\mathbb E[k_r^2]=1\)。各项独立，方差相加。
+**第二步，控制点积的尺度。** 为了推导缩放因子，假设 \(q,k\) 的所有分量相互独立，均值为零，方差为一。于是 \(q_rk_r\) 的均值为零，二阶矩由独立性分解为 \(\mathbb E[q_r^2]\mathbb E[k_r^2]=1\)。独立项的方差相加，得到
 
 \[
 \operatorname{Var}(q^\mathsf T k)=d_k,\qquad
 \operatorname{Var}\left(\frac{q^\mathsf T k}{\sqrt{d_k}}\right)=1
 \]
 
-这里关键的是分数差的量级。点积宽度增加时，未缩放分数的标准差随 \(\sqrt{d_k}\) 增长，softmax 更容易把权重集中到少数位置。对两个候选分数 \(s_1,s_2\)，第一项的概率和对分数差的导数为
+实际网络中的查询和键可能相关，分量方差也会随训练变化，所以这里推出的是简化假设下的尺度。对两个候选，设分数差为 \(\Delta=s_1-s_2\)，第一个候选的权重为 \(p=1/(1+\exp(-\Delta))\)。对 \(\Delta\) 求导得到 \(dp/d\Delta=p(1-p)\)。分数差增大时，\(p\) 接近一，导数接近零，注意力权重对分数变化更不敏感。缩放使这种饱和不那么容易由维度增大直接触发。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS2.SSS1)
 
-\[
-p_1=\frac{1}{1+\exp(-(s_1-s_2))},\qquad
-\frac{\partial p_1}{\partial(s_1-s_2)}=p_1(1-p_1)
-\]
+**第三步，汇总值向量。** 将矩阵乘积 \(PV\) 展开，得到 \(O_{i,:}=\sum_j P_{ij}V_{j,:}\)。Q、K 只参与权重计算，实际进入加权和的是 V。代码里的 `weights @ v` 正好一次计算所有查询的加权和。
 
-分数差为 \(1\) 时，导数约为 \(0.197\)。差为 \(8\) 时，概率已接近 \(1\)，导数约为 \(0.000335\)。在这种状态下，分数变化很难改变权重，梯度也较难沿注意力权重传回 Q、K。缩放的作用是控制打分的初始尺度。真实网络中的分量会随训练变化，注意力仍可能集中。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS2.SSS1)
+### 2.3 示例
 
-![两个分数的差逐渐增大时，较高分数对应的概率趋近一，局部导数趋近零](softmax-saturation.svg)
+沿用第一节的 \(X\)，只跟踪位置 \(1\) 的输出。令 \(d_k=d_v=2\)，第一个头取 \(W_Q=W_K=I_2\)、\(W_V=\operatorname{diag}(2,1)\)。第二个头取 \(W_Q=-I_2\)、\(W_K=W_V=I_2\)。这个人为指定的例子让两个头使用同样的键，便于单独观察改变查询如何改变权重。
 
-绿色曲线表示局部导数。图中分数差继续增大时，权重已经接近饱和，进一步提高分数对权重的影响很小。
+| 计算项 | 第一个头 | 第二个头 |
+| --- | --- | --- |
+| 查询 \(q_1\) | \((0,1)\) | \((0,-1)\) |
+| 三个键 | \((1,0),(0,1),(1,1)\) | \((1,0),(0,1),(1,1)\) |
+| 三个值 | \((2,0),(0,1),(2,1)\) | \((1,0),(0,1),(1,1)\) |
+| 未缩放点积 | \((0,1,1)\) | \((0,-1,-1)\) |
+| 缩放后的 \(S_{1,:}\) | \((0,0.7071,0.7071)\) | \((0,-0.7071,-0.7071)\) |
+| 权重 \(P_{1,:}\) | \((0.1978,0.4011,0.4011)\) | \((0.5035,0.2483,0.2483)\) |
+| 三个加权值 | \((0.3956,0),(0,0.4011),(0.8022,0.4011)\) | \((0.5035,0),(0,0.2483),(0.2483,0.2483)\) |
+| 输出 \(O_{1,:}\) | \((1.198,0.8022)\) | \((0.7517,0.4965)\) |
 
-### 2.4 多头如何并行匹配
+![第一个头通过查询与键得到三项权重，再用它们加权三个值向量](attention-content.svg)
 
-一个头给每个查询一组位置权重。多头让几个头各自投影 Q、K、V，各算一份加权结果。可以把每个头理解成一种可以独立学习的匹配方式。它们最终学到什么，取决于训练数据和目标。
+令 \(W_O=\begin{pmatrix}I_2\\I_2\end{pmatrix}\)，两个头的输出先拼接成 \((1.198,0.8022,0.7517,0.4965)\)，投影后得到 \((1.950,1.299)\)。本例的输出投影恰好相加了两头的同一特征，一般的 \(W_O\) 可以混合任意特征。所有计算保留全精度，表格才舍入到四位有效数字。
 
-\[
-H_i=\operatorname{Attention}(XW_Q^{(i)},XW_K^{(i)},XW_V^{(i)}),
-\qquad O=\operatorname{Concat}(H_1,\ldots,H_h)W_O
-\]
+![两个头独立投影并读取内容，然后沿特征维拼接、投影](multi-head-attention.svg)
 
-![同一个输入分别进入两个注意力头，各头有自己的 Q、K、V，输出沿特征轴拼接并投影回模型宽度](multi-head-attention.svg)
+单独比较两项 softmax。取 \((s_1,s_2)=(1,0)\) 时，\(p=0.7311\)，导数为 \(0.1966\)。把第一项提高到 \(8\)，则 \(p=0.9997\)，导数降到 \(0.0003352\)。
 
-图中两条路径都保留 \(T\) 个位置。拼接增加的是每个位置的特征数，输出投影再把宽度变回 \(d_{\mathrm{model}}\)，以便与输入做残差相加。固定总宽度时，增加头数通常会减小每个头的宽度。每个全注意力头仍要为长度为 \(T\) 的序列形成 \(T\times T\) 个分数。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS2.SSS2)
+![随分数差增大，第一项的权重趋近于一，而它对分数差的导数趋近于零](softmax-saturation.svg)
+
+### 2.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。softmax 的实现逐行减去最大分数再取指数。减常数同时缩放分子和分母，因此权重保持相同，并让每行至少有一项指数为一。这个数值处理与点积缩放承担不同的工作。
+
+~~~python
+import numpy as np
+
+
+def softmax(scores):
+    shifted = scores - scores.max(axis=-1, keepdims=True)  # shape: (查询数, 键数)
+    unnormalized = np.exp(shifted)  # shape: 与 shifted 相同
+    return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
+
+
+def attention(q, k, v, mask=None):
+    scores = q @ k.T / np.sqrt(q.shape[-1])  # shape: (查询数, 键数)
+    if mask is not None:
+        scores = np.where(mask, scores, -np.inf)
+    weights = softmax(scores)  # shape: 与 scores 相同
+    return scores, weights, weights @ v
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def attention_demo():
+    X = np.array([[1., 0.], [0., 1.], [1., 1.]])  # shape: (3, 2)
+    I = np.eye(2)  # shape: (2, 2)
+    W_O = np.vstack((I, I))  # shape: (4, 2)
+    outputs = []
+    for W_Q, W_K, W_V in ((I, I, np.diag([2., 1.])), (-I, I, I)):  # each: (2, 2)
+        Q, K, V = X @ W_Q, X @ W_K, X @ W_V  # each: (3, 2)
+        S, P, O = attention(Q, K, V)  # shapes: (3, 3), (3, 3), (3, 2)
+        weighted = P[1, :, None] * V  # shape: (3, 2)
+        report(query=Q[1], keys=K, values=V, dot_products=Q[1] @ K.T,
+               scores=S[1], weights=P[1], weighted=weighted, output=O[1])
+        outputs.append(O[1])
+    joined = np.concatenate(outputs)  # shape: (4,)
+    report(concatenated=joined, projected=joined @ W_O)
+    scores = np.array([[1., 0.], [8., 0.]])  # shape: (2, 2)
+    p = softmax(scores)[:, 0]  # shape: (2,)
+    report(winning_probability=p, derivative=p * (1 - p))
+
+
+attention_demo()
+~~~
 
 ## 三、因果掩码决定哪些内容可以读取
 
-语言模型预测下一个词元时，位置 \(i\) 只能读取截至 \(i\) 的输入。对第 \(i\) 行分数，在 softmax 之前将 \(j>i\) 的条目标为 \(-\infty\)。这些位置的指数权重为零，其余位置的权重仍会归一化到和为一。
+### 3.1 定义
 
-沿用位置 \(1\) 的例子。屏蔽未来的键 \(2\) 后，权重从 \((1,t,t)/(1+2t)\) 改为 \((1,t,0)/(1+t)\)，输出从 \((1.1978,0.8022)\) 改为 \((0.6605,0.6698)\)。如果只在 softmax 后把第三项改成零，保留下来的权重之和会小于一。
+因果掩码是一个 \(T\times T\) 的布尔矩阵 \(M\)。当 \(j\le i\) 时，\(M_{ij}\) 为真，表示查询 \(i\) 可读取键 \(j\)。屏蔽位置的分数替换为 \(-\infty\)，再沿行做 softmax。输出仍有 \(T\) 行。这里输入长度为 \(T\ge1\)，每一行至少保留当前位置。如果合并其他掩码后整行不可见，这种直接用 \(-\infty\) 的归一化需要另行处理。
 
-![同一组三词元的注意力权重在有无因果掩码时的对照](causal-attention.svg)
+### 3.2 推导
 
-右图第一行只能读位置 \(0\)，第二行能读前两个位置，最后一行可以读全部三个位置。掩码描述的是位置间的可见关系。编码器在处理已知的完整输入时可以使用双向注意力，后续两篇会把这两种布局分别组装起来。
+固定查询 \(i\)。指数函数在分数趋向 \(-\infty\) 时趋于零。因此，被屏蔽的项同时从 softmax 的分子和归一化分母中消失。可见位置的权重变成
+
+\[
+P_{ij}=\frac{\exp(S_{ij})}{\sum_{k=0}^{i}\exp(S_{ik})},
+\qquad j\le i
+\]
+
+对 \(j>i\)，权重是零，所以 \(O_{i,:}\) 只汇总前 \(i+1\) 个值。若在 softmax 后才把未来权重置零，保留项的权重和一般小于一。这就是代码先执行 `np.where(mask, scores, -np.inf)`，再调用 softmax 的原因。
+
+### 3.3 示例
+
+复用第二节第一个头的 \(Q,K,V\)。三个位置的掩码是
+
+\[
+M=\begin{pmatrix}1&0&0\\1&1&0\\1&1&1\end{pmatrix}
+\]
+
+对位置 \(1\)，分数从 \((0,0.7071,0.7071)\) 改成 \((0,0.7071,-\infty)\)。权重为 \((0.3302,0.6698,0)\)，对应的加权值为 \((0.6605,0),(0,0.6698),(0,0)\)，相加得到 \((0.6605,0.6698)\)。
+
+![有无因果掩码时的注意力权重对照。右图的严格上三角为零](causal-attention.svg)
+
+右图每行的可见范围逐步扩大。掩码禁止未来内容流入该位置，它本身没有为可见位置指定要分配多少权重。
+
+### 3.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。图中用两位小数标注权重，下面代码按四位有效数字输出。正文和代码的加权结果都先以完整精度求和再舍入。
+
+~~~python
+import numpy as np
+
+
+def softmax(scores):
+    shifted = scores - scores.max(axis=-1, keepdims=True)  # shape: (查询数, 键数)
+    unnormalized = np.exp(shifted)  # shape: 与 shifted 相同
+    return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
+
+
+def attention(q, k, v, mask=None):
+    scores = q @ k.T / np.sqrt(q.shape[-1])  # shape: (查询数, 键数)
+    if mask is not None:
+        scores = np.where(mask, scores, -np.inf)
+    weights = softmax(scores)  # shape: 与 scores 相同
+    return scores, weights, weights @ v
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def mask_demo():
+    Q = np.array([[1., 0.], [0., 1.], [1., 1.]])  # shape: (3, 2)
+    K = Q.copy()  # shape: (3, 2)
+    V = np.array([[2., 0.], [0., 1.], [2., 1.]])  # shape: (3, 2)
+    M = np.tril(np.ones((3, 3), dtype=bool))  # shape: (3, 3)
+    S, P, O = attention(Q, K, V, M)  # shapes: (3, 3), (3, 3), (3, 2)
+    report(mask=M, scores=S[1], weights=P[1], weighted=P[1, :, None] * V, output=O[1])
+
+
+mask_demo()
+~~~
 
 ## 四、让注意力感知位置
 
-### 4.1 将绝对位置加到输入
+### 4.1 定义
 
-只用词元嵌入且不加掩码时，无论怎样重排 \(X\) 的行，\(Q,K,V\) 都跟着重排，注意力的输出也只会作同样的重排。模型可以计算内容匹配，但无法仅凭这个运算辨别内容原来的顺序。
+**绝对位置嵌入**为每个位置 \(i\) 提供一个宽度为 \(d_{\mathrm{model}}\) 的向量 \(A_i\)，将词元嵌入 \(e_i\) 改为 \(e_i+A_i\)。输入序列的行数和宽度保持一致。若通过有限的可学习表查找 \(A_i\)，位置范围由表长决定。原版 Transformer 使用固定的正弦和余弦生成位置向量。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS5)
 
-一种办法是在第一层之前使用 \(x_i=e_{\mathrm{token}}+e_{\mathrm{pos},i}\)。例如，同一个词元出现在位置 \(0\) 和 \(2\)，词元嵌入相同，分别加入两个位置向量后，送入投影的向量就能区分。位置向量可以学习，也可以用固定函数生成。可学习的位置表可以随训练调整，但超过表长的位置无法直接索引。原版 Transformer 用不同频率的正弦、余弦生成位置向量。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS5)
+**RoPE** 对查询和键的每一对分量做旋转。以一个二维分量对为例，\(q,k\in\mathbb R^2\) 是列向量，在位置 \(i,j\) 分别输出 \(R(i\theta)q,R(j\theta)k\)，输出形状仍然是二维向量。旋转按分量对定义，因此对整个头使用这个写法时，参加旋转的特征数须为偶数。值向量 \(V\) 仍直接提供内容，可见范围仍由掩码决定。[RoFormer](https://arxiv.org/abs/2104.09864)
 
-### 4.2 RoPE 如何让点积用上相对位置
+### 4.2 推导
 
-RoPE 在计算分数前旋转查询和键。先看一个二维分量对。逆时针旋转角度 \(\alpha\) 的矩阵是
+没有掩码且没有位置表示时，一起重排输入的行会同样重排 \(Q,K,V\)。分数矩阵的行和列随之重排，最后输出也做同样的行重排。加入绝对位置向量后，同一个词元在不同位置送入投影的是不同的和，因此位置可以进入匹配分数。
+
+RoPE 从二维旋转矩阵出发。逆时针旋转角为 \(\alpha\) 时，
 
 \[
 R(\alpha)=
@@ -269,7 +362,7 @@ R(\alpha)=
 \end{pmatrix}
 \]
 
-在这个分量对上，令每前进一个位置就多旋转 \(\theta\)。位置 \(i\) 的查询旋转 \(i\theta\)，位置 \(j\) 的键旋转 \(j\theta\)。同时把两个旋转后的向量转回 \(i\theta\)，夹角不变，查询回到原方向，键剩下 \((j-i)\theta\) 的旋转。用矩阵写就是
+由旋转矩阵的正交性，\(R(i\theta)^\mathsf T=R(-i\theta)\)。同一平面里的两次旋转可以相加角度，所以
 
 \[
 \begin{aligned}
@@ -279,87 +372,215 @@ R(\alpha)=
 \end{aligned}
 \]
 
-![左图对查询和键分别施加位置旋转，右图将两者共同转回查询的角度，二者夹角保持相同](rope-relative-rotation.svg)
+只要 \(q,k,\theta\) 固定，同时平移 \(i,j\) 就保留这个点积。完整模型在多组分量对上使用不同频率，各位置的输入内容仍然参与得分。这个等式也给了程序一个核对办法：分别旋转后做点积，应当和只在键上施加相对旋转的结果一致。
 
-例如 \(q=k=(1,0)^\mathsf T\)，位置分别为 \(1,2\)，取 \(\theta=\pi/4\)。两个向量旋转后的夹角是 \(\pi/4\)，点积为 \(\sqrt 2/2\)。位置同时改成 \(3,4\)，点积仍相同。完整 RoPE 对不同的二维分量对使用不同频率，并在每层作用于 \(Q,K\)。值向量 \(V\) 仍负责提供内容，掩码仍决定可见范围。旋转公式能为新位置计算角度，实际外推效果仍要看训练和评估。[RoFormer](https://arxiv.org/abs/2104.09864)
+### 4.3 示例
+
+先看绝对位置嵌入。令两处词元的嵌入都为 \(e=(1,0)\)，两个位置向量为 \(A_0=(0,0)\)、\(A_1=(0.5,-0.5)\)。相加后得到 \((1,0)\) 和 \((1.5,-0.5)\)。
+
+再取 \(q=k=(1,0)^\mathsf T\)，\(\theta=\pi/4\)。相同的输入方向便于把点积变化全部归到相对旋转上。
+
+| \(i,j\) | \(R(i\theta)q\) | \(R(j\theta)k\) | 两向量的点积 | \(q^\mathsf TR((j-i)\theta)k\) |
+| --- | --- | --- | ---: | ---: |
+| \(1,2\) | \((0.7071,0.7071)\) | \((0,1)\) | 0.7071 | 0.7071 |
+| \(3,4\) | \((-0.7071,0.7071)\) | \((-1,0)\) | 0.7071 | 0.7071 |
+
+![位置 1 和 2 分别旋转查询、键，再共同转回查询角度，夹角保持不变](rope-relative-rotation.svg)
+
+图的右半边把查询转回初始方向，键保留 \(\pi/4\) 的相对旋转。公式提供了从位置算角度的方法，长序列上的实际效果还取决于训练所覆盖的位置范围。
+
+### 4.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。表中的零是数学上的精确值。代码保留浮点三角函数的结果，\(\cos(\pi/2)\) 会打印约 \(6.123\times10^{-17}\)，\(\sin(\pi)\) 会打印约 \(1.225\times10^{-16}\)。比较两个点积时使用带容差的浮点断言。
+
+~~~python
+import numpy as np
+
+
+def rotation(angle):
+    cosine, sine = np.cos(angle), np.sin(angle)
+    return np.array([[cosine, -sine], [sine, cosine]])
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def position_demo():
+    e = np.array([1., 0.])  # shape: (2,)
+    A = np.array([[0., 0.], [.5, -.5]])  # shape: (2, 2)
+    report(absolute=A + e)
+    q, k = e, e.copy()  # each: (2,)
+    theta = np.pi / 4
+    for i, j in ((1, 2), (3, 4)):
+        R_i, R_j = rotation(i * theta), rotation(j * theta)  # each: (2, 2)
+        q_rot, k_rot = R_i @ q, R_j @ k  # each: (2,)
+        relative = q @ rotation((j - i) * theta) @ k  # shape: ()
+        direct = q_rot @ k_rot  # shape: ()
+        report(i=i, j=j, query=q_rot, key=k_rot, direct=direct, relative=relative)
+        np.testing.assert_allclose(direct, relative)
+
+
+position_demo()
+~~~
 
 ## 五、用额外词元汇聚序列信息
 
-分类任务最终需要一个整段输入的表示。有两种直接的做法。可以对有效位置做平均池化，也可以添加一个专门读取上下文的位置。BERT 在序列开头放入特殊词元 `[CLS]`，把它最后一层的表示交给分类头。[BERT 原论文](https://arxiv.org/abs/1810.04805)
+### 5.1 定义
 
-![在序列前加入 CLS 词元，经过双向编码器后取 CLS 对应的输出行做分类](cls-readout.svg)
+给 \(T\) 个输入词元添加一个宽度为 \(d_{\mathrm{model}}\) 的可学习向量，输入形状变为 \((T+1)\times d_{\mathrm{model}}\)。将这个向量放在位置 \(0\)，记编码器最后一层在该位置的表示为 \(h_0\)。线性分类头用 \(C\in\mathbb R^{d_{\mathrm{model}}\times c}\) 计算 \(h_0C\)，输出 \(c\) 个类别分数。本节用 BERT 的 `[CLS]` 作为这一做法的例子。它需要最后一层的表示，以及从该位置读取其他词元的可见路径。在严格因果掩码下，前置读出词元无法读取位于它之后的内容。[BERT 原论文](https://arxiv.org/abs/1810.04805)
 
-进入网络时，`[CLS]` 只是一个可学习的嵌入。进入自注意力后，它和普通词元一样会生成 Q、K、V。它的查询可以读其他位置的值，分类损失通过这个输出位置回传，模型由此学会为任务汇聚信息。实际读出使用的是最终的上下文表示。平均池化省去额外位置，给有效词元相同的显式汇聚权重。分类词元多占一个位置，也为任务保留了一条可以学习的读出路径。
+### 5.2 推导
 
-这个思想还可以用多个任务向量。例如 DETR 使用一组可学习的对象查询，在解码器中从图像特征读取内容，产生一组检测结果。它与 `[CLS]` 共享“用可学习向量作为读出位置”的思想，读取内容时使用的是交叉注意力。严格因果模型中，前置读出词元无法访问后面的内容。若要汇聚整个前缀，可以在内容之后读出。[DETR 原论文](https://arxiv.org/abs/2005.12872)
+按自注意力的定义，取位置 \(0\) 的查询，只算 \(P_{0,:}\) 便可以写出它在这一头收到的更新 \(\sum_jP_{0j}V_{j,:}\)。在双向编码器中，候选键可以包括其他有效位置。后续的残差、前馈层和更多编码器层也会共同改变这一行。分类损失从 \(h_0C\) 传回 \(h_0\)，使模型能在训练中调整这种汇聚方式。
+
+平均池化按固定权重汇总有效位置。读出词元多占一个位置，但给分类头提供了一个可以学习的汇聚位置。还可以配置多个读出向量。例如 DETR 的多个对象查询通过交叉注意力读取图像表示，各自形成预测。查询数和任务设置共同限制可输出的预测个数。[DETR 原论文](https://arxiv.org/abs/2005.12872)
+
+### 5.3 示例
+
+输入由 `[CLS]` 和两个词元组成，跟踪读出位置的一次单头更新。给定 \(q_0=(1,0)\)，三个键为 \((0,0),(1,0),(0,1)\)，三个值为 \((0,0),(2,0),(0,4)\)，取 \(d_k=2\)。这里直接指定投影后的向量，并用单次加权和作为 \(h_0\)，便于只观察读出过程。
+
+1. 分数为 \((0,0.7071,0)\)，权重为 \((0.2483,0.5035,0.2483)\)。
+2. 三项加权值为 \((0,0),(1.007,0),(0,0.9930)\)，相加得到 \(h_0=(1.007,0.9930)\)。
+3. 取 \(C=I_2\)，两个类别分数仍为 \((1.007,0.9930)\)，预测类 \(0\)。
+
+![读出词元和内容词元进入双向编码器，分类头只读取 CLS 的最后一行表示](cls-readout.svg)
+
+### 5.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。代码只计算读出位置的一个查询，打印分数、权重、加权值与分类输出。权重与输出按四位有效数字显示。
+
+~~~python
+import numpy as np
+
+
+def softmax(scores):
+    shifted = scores - scores.max(axis=-1, keepdims=True)  # shape: (查询数, 键数)
+    unnormalized = np.exp(shifted)  # shape: 与 shifted 相同
+    return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
+
+
+def attention(q, k, v, mask=None):
+    scores = q @ k.T / np.sqrt(q.shape[-1])  # shape: (查询数, 键数)
+    if mask is not None:
+        scores = np.where(mask, scores, -np.inf)
+    weights = softmax(scores)  # shape: 与 scores 相同
+    return scores, weights, weights @ v
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def cls_demo():
+    q = np.array([[1., 0.]])  # shape: (1, 2)
+    K = np.array([[0., 0.], [1., 0.], [0., 1.]])  # shape: (3, 2)
+    V = np.array([[0., 0.], [2., 0.], [0., 4.]])  # shape: (3, 2)
+    C = np.eye(2)  # shape: (2, 2)
+    S, P, H = attention(q, K, V)  # shapes: (1, 3), (1, 3), (1, 2)
+    logits = H @ C  # shape: (1, 2)
+    report(scores=S[0], weights=P[0], weighted=P[0, :, None] * V, readout=H[0],
+           logits=logits[0], predicted=int(logits[0].argmax()))
+
+
+cls_demo()
+~~~
 
 ## 六、残差连接怎样影响梯度
 
-### 6.1 没有恒等支路时，梯度会逐层相乘
+### 6.1 定义
 
-设各层为 \(x_{\ell+1}=F_\ell(x_\ell)\)。沿用[神经网络与激活函数](/p/ml-neural-networks/)的分母布局，令 \(D_\ell=\partial F_\ell/\partial x_\ell\)，并记 \(g_\ell=\nabla_{x_\ell}L\)。链式法则给出
+输入 \(x_\ell\in\mathbb R^d\)，变换 \(F_\ell:\mathbb R^d\to\mathbb R^d\)。残差层输出 \(x_{\ell+1}=x_\ell+F_\ell(x_\ell)\)。首项是恒等支路，要求输入和变换结果有相同形状。推导假设 \(F_\ell\) 在讨论的位置可微，使用上一篇的分母布局。将支路换成可学习投影时，下面的恒等梯度项需换成该投影的导数。
+
+### 6.2 推导
+
+**第一步，写出无残差的反向链。** 普通层 \(x_{\ell+1}=F_\ell(x_\ell)\)。记分母布局的导数矩阵为 \(D_\ell\)，损失梯度为 \(g_\ell=\nabla_{x_\ell}L\)。由链式法则，
 
 \[
 g_\ell=D_\ell g_{\ell+1},\qquad
 g_0=D_0D_1\cdots D_{n-1}g_n
 \]
 
-只要每一层在相关方向上的梯度都收缩，就会出现连乘衰减。例如标量网络每层导数为 \(0.5\)，经过 \(20\) 层后梯度只剩 \(0.5^{20}\)，约为 \(9.54\times10^{-7}\)。
-
-### 6.2 恒等支路把上游梯度直接传回来
-
-加入残差后，层的更新变成 \(x_{\ell+1}=x_\ell+F_\ell(x_\ell)\)，对应微分和反向传播为
+**第二步，对残差层求微分。** 逐项求导得 \(dx_{\ell+1}=dx_\ell+dF_\ell(x_\ell)\)，所以反向传播变为
 
 \[
-dx_{\ell+1}=dx_\ell+dF_\ell(x_\ell),\qquad
-g_\ell=(I+D_\ell)g_{\ell+1}
-=g_{\ell+1}+D_\ell g_{\ell+1}
+g_\ell=(I+D_\ell)g_{\ell+1}=g_{\ell+1}+D_\ell g_{\ell+1}
 \]
 
-第一项是恒等支路，把上游梯度直接传回。把各层的前向更新相加，也能得到 \(x_n=x_0+\sum_{\ell=0}^{n-1}F_\ell(x_\ell)\)。对这个式子求导，\(x_0\) 到 \(x_n\) 包含一条不经过各层变换的直接路径。变换支路导数小时，层的总导数接近恒等。例如标量残差支路每层导数为 \(-0.01\)，总导数就是 \(0.99\)，经过 \(20\) 层仍约为 \(0.818\)。
+恒等支路贡献一个原样传回的梯度。变换支路的导数小时，残差层的总导数接近恒等。沿多层展开，前向还有 \(x_n=x_0+\sum_{\ell=0}^{n-1}F_\ell(x_\ell)\)，可直接看到不必经过每个变换的路径。这个路径缓解梯度衰减，其他梯度项仍可能和它抵消。[残差网络中的恒等映射](https://arxiv.org/abs/1603.05027)
 
-![普通层与小残差更新的标量梯度连乘，纵轴取对数尺度](residual-gradients.svg)
+### 6.3 示例
 
-图中的两条曲线分别对应上面的两个标量例子，纵轴为对数尺度。恒等项提供梯度路径，其他路径仍会与它相加。如果变换项抵消恒等项，例如标量 \(F_\ell'(x)=-1\)，总导数仍可能为零。残差连接的作用是缓解梯度消失，它对任意权重没有下界保证。相加还要求两路形状一致，所以注意力与前馈子层最后都投影回模型宽度。[残差网络中的恒等映射](https://arxiv.org/abs/1603.05027)
+取标量输入 \(x_0=1\)，上游梯度 \(g_n=1\)。普通网络每一层使用 \(F_\ell(x)=0.5x\)，每层导数为 \(0.5\)。残差网络每层使用 \(F_\ell(x)=-0.01x\)，变换支路导数为 \(-0.01\)，加上恒等项得到 \(0.99\)。
+
+| 层数 \(n\) | 普通层的 \(g_0=0.5^n g_n\) | 残差层的 \(g_0=0.99^n g_n\) |
+| ---: | ---: | ---: |
+| 1 | 0.5000 | 0.9900 |
+| 20 | \(9.537\times10^{-7}\) | 0.8179 |
+
+![对数坐标下，比较普通层和小残差更新的梯度连乘](residual-gradients.svg)
+
+这个对照说明两种导数连乘可以有多不同。若残差支路改为 \(F_\ell(x)=-x\)，则 \(1+F'_\ell(x)=0\)。有恒等支路的单层也可能把梯度完全抵消。
+
+### 6.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。示例的导数逐层相同，直接用幂实现连乘。对权重不同的层，梯度应当按反向传播顺序逐层计算。
+
+~~~python
+import numpy as np
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def residual_demo():
+    g_n = 1.
+    for n in (1, 20):
+        report(layers=n, plain=g_n * .5**n, residual=g_n * (1 - .01)**n)
+    report(cancelled=1 + (-1.))
+
+
+residual_demo()
+~~~
 
 ## 七、归一化控制统计尺度
 
-### 7.1 先看不归一化时的尺度变化
+### 7.1 定义
 
-为看清尺度，考虑一组特征都被乘以 \(a\)，其方差从 \(\sigma^2\) 变成 \(a^2\sigma^2\)。若同样的放大反复发生，方差随层数按 \(a^{2n}\) 变化。实际网络每层会混合和更新特征，但这个例子解释了为什么特征尺度可能累积到不利于下一层计算的范围。例如过大的注意力分数差会让 softmax 更容易饱和。
+取 \(X\in\mathbb R^{B\times d}\)，每行是一组特征。归一化输出与输入同形状。设选中的统计组的均值是 \(\mu\)、方差是 \(\sigma^2\)，方差由组内中心化后的平方取平均得到。下表先省略可学习的缩放和平移，取 \(\varepsilon>0\)。
 
-对选定的一组特征，记均值为 \(\mu\)，方差为 \(\sigma^2\)。将中心化后的特征写成 \(u=(x-\mu)/\sqrt{\sigma^2+\varepsilon}\)，则
+| 方法 | 统计范围 | 计算式 |
+| --- | --- | --- |
+| BatchNorm，训练态 | 对每列沿样本轴统计 | \((x-\mu)/\sqrt{\sigma^2+\varepsilon}\) |
+| LayerNorm | 对每行沿特征轴统计 | \((x-\mu)/\sqrt{\sigma^2+\varepsilon}\) |
+| RMSNorm | 对每行沿特征轴计算未中心化的二阶矩 | \(x/\sqrt{\operatorname{mean}(x^2)+\varepsilon}\) |
+
+训练态 BatchNorm 的输出依赖同组其他样本，推理时通常使用记录的统计量。LayerNorm 和 RMSNorm 都可以独立处理每个词元向量。三种方法的公式都可以接逐特征的学习参数，RMSNorm 通常只接缩放。上表的轴是二维示例的约定，对其他数据布局要按实际张量的轴确定统计范围。[BatchNorm](https://proceedings.mlr.press/v37/ioffe15.html) · [LayerNorm](https://arxiv.org/abs/1607.06450) · [RMSNorm](https://arxiv.org/abs/1910.07467)
+
+### 7.2 推导
+
+**第一步，考察尺度。** 若一组特征同时乘以 \(a\)，它的方差变成 \(a^2\sigma^2\)。如果同样的放大连续发生 \(n\) 次，方差会乘 \(a^{2n}\)。对中心化的归一化输出 \(u\)，先代入 \(u=(x-\mu)/\sqrt{\sigma^2+\varepsilon}\)，再由均值的线性得到
 
 \[
 \operatorname{mean}(u)=0,\qquad
 \operatorname{mean}(u^2)=\frac{\sigma^2}{\sigma^2+\varepsilon}
 \]
 
-当方差远大于稳定项时，归一化后的二阶矩接近一。后续还可以用学习得到的缩放与平移调节分量，因此这是控制进入下一步的尺度的方式。它和残差的恒等梯度路径是两种不同的机制。
+在 \(\sigma^2\) 远大于 \(\varepsilon\) 时，二阶矩接近一。这说明归一化怎样控制子层的输入尺度。该结论适用于归一化步骤本身，后续的学习缩放和变换仍会改变尺度。
 
-### 7.2 BatchNorm、LayerNorm 和 RMSNorm
+**第二步，对照 RMSNorm。** 展开方差得到 \(\operatorname{mean}(x^2)=\sigma^2+\mu^2\)。若暂忽略 \(\varepsilon\) 和学习缩放，所有特征乘同一个正数时，RMSNorm 的分子和均方根都会乘同一个数，输出保持一致。给全部特征加常量时，二阶矩和原方向一般都会改变，RMSNorm 因而仍对偏移敏感。少做均值统计和中心化使运算更简单，实际耗时取决于算子实现。[RMSNorm 原论文](https://arxiv.org/abs/1910.07467)
 
-以下都用同一个三行两列的矩阵比较，暂时省略可学习的仿射参数 \( \gamma,\beta\)。BatchNorm 的图中每行代表一个样本，LayerNorm 与 RMSNorm 的图中每行代表一个需要独立处理的向量。
-
-| 方法 | 统计范围 | 基本操作 |
-| --- | --- | --- |
-| BatchNorm | 固定特征列，跨批次样本统计 | 减去该特征的均值，除以 \(\sqrt{\sigma^2+\varepsilon}\) |
-| LayerNorm | 固定一个向量，沿它的特征维统计 | 减去该向量的均值，除以 \(\sqrt{\sigma^2+\varepsilon}\) |
-| RMSNorm | 固定一个向量，沿它的特征维统计 | 用原始特征除以 \(\sqrt{\operatorname{mean}(x^2)+\varepsilon}\) |
-
-![三个面板分别框出 BatchNorm 的一列以及 LayerNorm、RMSNorm 的同一行，展示统计范围](normalization-axes.svg)
-
-第一行 \((1,3)\) 在 LayerNorm 下约变为 \((-1,1)\)，在 RMSNorm 下约变为 \((0.4472,1.3416)\)。LayerNorm 先减去行均值 \(2\)，RMSNorm 则保留两个分量的符号，再统一调整长度。只改变其他两行，这两种结果保持一致。BatchNorm 的统计值来自同列的多行，因此训练时会受到同批其他样本的影响。批次较小时统计量可能波动。推理时通常改用训练期间累计的统计量。Transformer 中常按每个词元自己的特征做 LayerNorm 或 RMSNorm，使这一步能独立处理每个位置。[BatchNorm](https://proceedings.mlr.press/v37/ioffe15.html) · [LayerNorm](https://arxiv.org/abs/1607.06450)
-
-### 7.3 为什么 RMSNorm 只用二阶矩
-
-未中心化的二阶矩包含两部分，\(\operatorname{mean}(x^2)=\sigma^2+\mu^2\)。RMSNorm 用它来控制向量的整体幅度。忽略 \(\varepsilon\) 和学习到的缩放，将所有分量同时乘正数 \(a\)，分子和分母都会乘 \(a\)，归一化后的结果相同。给所有分量加同一个常量时，结果一般会改变。举例来说，\((1,3)\) 和 \((3,5)\) 经 LayerNorm 都接近 \((-1,1)\)，经 RMSNorm 会得到不同方向的向量。
-
-实际优势在于只计算均方这一项统计，省去中心化及其均值统计，同时保留对整体偏移的敏感性。是否值得保留偏移、能够节省多少运行时间，取决于模型和算子实现。RMSNorm 通常还带有学习到的逐特征缩放 \(\gamma\)。[RMSNorm 原论文](https://arxiv.org/abs/1910.07467)
-
-### 7.4 归一化放在哪里
-
-Post-Norm 先相加再归一化，Pre-Norm 先归一化变换支路的输入，再和原输入相加。
+**第三步，确定归一化放在残差结构的哪一处。** Post-Norm 先相加再归一化，Pre-Norm 先归一化变换支路的输入。
 
 \[
 y_{\mathrm{post}}=\operatorname{Norm}(x+F(x)),
@@ -367,33 +588,74 @@ y_{\mathrm{post}}=\operatorname{Norm}(x+F(x)),
 y_{\mathrm{pre}}=x+F(\operatorname{Norm}(x))
 \]
 
-![Pre-Norm 将归一化放在变换支路，Post-Norm 将它放在残差加法之后](residual-norm-placement.svg)
+因此，Pre-Norm 的恒等支路直达本层输出，Post-Norm 的恒等支路还要经过加法后的归一化。这正对应代码里先算 \(u=\operatorname{Norm}(x)\) 或先算 \(x+F(x)\) 的顺序。原版 Transformer 采用 Post-Norm，归一化位置对训练的实际影响还与深度、初始化和训练配置有关。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS1) · [归一化位置的研究](https://proceedings.mlr.press/v119/xiong20b.html)
 
-看绿色的恒等支路。Pre-Norm 的加法之后没有这一层的归一化，因而保留 6.2 所推导的直接梯度项。Post-Norm 约束的是加法后的整个输出，反向传播到两条支路之前都要先经过归一化。原版 Transformer 使用 Post-Norm。后续架构篇会用 Pre-Norm 对照这一位置选择。[Transformer 原论文](https://arxiv.org/html/1706.03762#S3.SS1) · [归一化位置的研究](https://proceedings.mlr.press/v119/xiong20b.html)
+### 7.3 示例
 
-## 八、NumPy 复现
+取 \(X=\begin{pmatrix}1&3\\2&5\\4&6\end{pmatrix}\)，\(\varepsilon=10^{-5}\)，只观察第一行。计算每种方法所需的统计量，再代入各自的公式。
 
-下载 [components.py](components.py) 并运行。脚本核对 BPE 合并规则、注意力权重、因果掩码、RoPE 点积和三种归一化，并生成正文的十张图。运行环境为 Apple Silicon Mac，Python 3.12.16、NumPy 2.5.5 和 Matplotlib 3.11.2。
+| 方法 | 所用统计量 | 第一行输出 | 仅将后两行加 \(8\) 后的第一行 |
+| --- | --- | --- | --- |
+| BatchNorm | 列均值 \((2.333,4.667)\)，列方差 \((1.556,1.556)\) | \((-1.069,-1.336)\) | \((-1.393,-1.409)\) |
+| LayerNorm | 第一行均值 \(2.000\)，方差 \(1.000\) | \((-1.000,1.000)\) | \((-1.000,1.000)\) |
+| RMSNorm | 第一行二阶矩 \(5.000\) | \((0.4472,1.342)\) | \((0.4472,1.342)\) |
+
+改变后两行后，BatchNorm 的列均值变为 \((7.667,10.00)\)，列方差变为 \((22.89,24.67)\)。第一行本身未变，LayerNorm 与 RMSNorm 的统计量保持一致。
+
+![三个面板分别框出 BatchNorm 的一列以及 LayerNorm 和 RMSNorm 的同一行](normalization-axes.svg)
+
+再用同一行 \(x=(1,3)\) 对照放置位置，取 \(F(x)=2x\)，\(\operatorname{Norm}\) 为 LayerNorm。Pre-Norm 先得到 \(u=(-1.000,1.000)\)，变换支路给出 \(2u=(-2.000,2.000)\)，相加得到 \((-1.000,5.000)\)。Post-Norm 先得到 \(x+2x=(3.000,9.000)\)，再归一化为 \((-1.000,1.000)\)。
+
+![Pre-Norm 的归一化位于变换支路，Post-Norm 的归一化位于两路相加之后](residual-norm-placement.svg)
+
+### 7.4 代码
+
+环境为 Python 3.12.16、NumPy 2.5.5。程序打印统计量、只改同批样本后的结果以及 Pre-Norm 与 Post-Norm 的中间量。表格和代码都在计算结束后显示四位有效数字。
+
+~~~python
+import numpy as np
+
+
+def normalize(x, axis, center=True, eps=1e-5):
+    centered = x - x.mean(axis=axis, keepdims=True) if center else x  # shape: 与 x 相同
+    return centered / np.sqrt(np.mean(centered**2, axis=axis, keepdims=True) + eps)
+
+
+def report(**values):
+    for name, value in values.items():
+        array = np.asarray(value)  # shape: 与输入相同，标量为 ()
+        formatted = np.array2string(array, formatter={"float_kind": lambda x: f"{x:#.4g}"})
+        print(f"{name} = {formatted}")
+
+
+def normalization_demo():
+    X = np.array([[1., 3.], [2., 5.], [4., 6.]])  # shape: (3, 2)
+    eps = 1e-5
+    report(batch_mean=X.mean(axis=0), batch_var=X.var(axis=0),
+           batch_first=normalize(X, 0, eps=eps)[0],
+           layer_mean=X[0].mean(), layer_var=X[0].var(),
+           layer_first=normalize(X, 1, eps=eps)[0],
+           rms_square=np.mean(X[0]**2), rms_first=normalize(X, 1, False, eps)[0])
+    changed = X.copy()  # shape: (3, 2)
+    changed[1:] += 8
+    report(changed_mean=changed.mean(axis=0), changed_var=changed.var(axis=0),
+           changed_batch=normalize(changed, 0, eps=eps)[0],
+           changed_layer=normalize(changed, 1, eps=eps)[0],
+           changed_rms=normalize(changed, 1, False, eps)[0])
+    x = X[0]  # shape: (2,)
+    u = normalize(x, 0, eps=eps)  # shape: (2,)
+    post_input = x + 2*x  # shape: (2,)
+    report(u=u, pre_update=2*u, pre=x + 2*u,
+           post_input=post_input, post=normalize(post_input, 0, eps=eps))
+
+
+normalization_demo()
+~~~
+
+下载整篇的 [components.py](components.py)，用相同的 Python 和 NumPy 版本并安装 Matplotlib 3.11.2，即可依次运行所有示例并生成十张图。
 
 ~~~bash
 python components.py
-~~~
-
-代码里的掩码用 `True` 表示可见，每行至少保留一个键。用于数值稳定的处理是在应用掩码后沿行减去最大分数，再取指数和归一化。逐行减最大值不会改变数学上的概率，具体实现也可以对照[神经网络与激活函数中的 softmax](/p/ml-neural-networks/#432-numpy-实现中的数值稳定性)。
-
-~~~python
-def softmax(scores):
-    shifted = scores - scores.max(axis=-1, keepdims=True)
-    unnormalized = np.exp(shifted)
-    return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
-
-
-def attention(q, k, v, mask=None):
-    scores = q @ k.T / np.sqrt(q.shape[-1])
-    if mask is not None:
-        scores = np.where(mask, scores, -np.inf)
-    weights = softmax(scores)
-    return weights, weights @ v
 ~~~
 
 下一篇把这些部件组装成[Transformer 编码器](/p/transformer-encoder/)，用一个分类问题观察同一位置怎样读取左右两侧的信息。
