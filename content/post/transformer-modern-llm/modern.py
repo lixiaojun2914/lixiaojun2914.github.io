@@ -65,13 +65,13 @@ class SparseMoE(nn.Module):
         self.experts = nn.ModuleList([SwiGLU() for _ in range(EXPERTS)])
 
     def forward(self, x):
-        tokens = x.reshape(-1, WIDTH)
-        chosen, weights = route(self.router(tokens), TOP_K)
-        mixed = torch.zeros_like(tokens)
+        tokens = x.reshape(-1, WIDTH)  # (B*T, d)
+        chosen, weights = route(self.router(tokens), TOP_K)  # each: (B*T, k)
+        mixed = torch.zeros_like(tokens)  # (B*T, d)
         for i, expert in enumerate(self.experts):
-            rows, slots = torch.where(chosen == i)
+            rows, slots = torch.where(chosen == i)  # each: (assignments to expert i,)
             if rows.numel():
-                contribution = weights[rows, slots, None] * expert(tokens[rows])
+                contribution = weights[rows, slots, None] * expert(tokens[rows])  # (assignments, d)
                 mixed.index_add_(0, rows, contribution)
         return mixed.reshape_as(x)
 
@@ -93,7 +93,7 @@ def count_params(module):
     return sum(p.numel() for p in module.parameters())
 
 
-def figures():
+def figures(chosen, load):
     plt.rcParams.update({"svg.hashsalt": "transformer-modern", "font.size": 10,
                          "text.color": INK, "axes.titleweight": "bold"})
     fig, axes = plt.subplots(2, 1, figsize=(8.4, 3.0), layout="constrained")
@@ -140,6 +140,19 @@ def figures():
         ax.text(7.64, (y + 2) / 2 + .17, weight, color=GREEN, fontweight="bold")
     save(fig, "moe-routing.svg")
 
+    fig, ax = plt.subplots(figsize=(6.2, 2.6), layout="constrained")
+    selected = nn.functional.one_hot(chosen, num_classes=EXPERTS).sum(dim=1)  # (N, E)
+    ax.imshow(selected, cmap="Greens", vmin=0, vmax=1, aspect="auto")
+    ax.set_yticks(range(3), [f"Token {i}" for i in range(3)])
+    ax.set_xticks(range(EXPERTS), [f"Expert {i}\n{count.item()} assigned" for i, count in enumerate(load)])
+    ax.set_title("Top-2 token dispatch")
+    for row, experts in enumerate(chosen.tolist()):
+        for rank, expert in enumerate(experts, start=1):
+            ax.text(expert, row, f"Rank {rank}", ha="center", va="center", color="white")
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    save(fig, "moe-dispatch.svg")
+
 
 def box(ax, x, y, label, edge=BLUE):
     ax.text(x, y, label, ha="center", va="center", linespacing=1.4,
@@ -157,14 +170,60 @@ def save(fig, filename):
     plt.close(fig)
 
 
+def swiglu_example():
+    x = torch.tensor([2., -1.])  # (d,)
+    gate = nn.functional.silu(x)  # (h,)
+    content = x.flip(0)  # (h,)
+    output = gate * content  # (d,), the down projection is identity
+    torch.testing.assert_close(output, torch.tensor([-1.761594, -.5378828]))
+    print("SwiGLU gate:", gate.tolist(), "content:", content.tolist(), "output:", output.tolist())
+
+
+def routing_example():
+    logits = torch.tensor([[3., 2., 4., 1.], [4., 2., 3., 1.], [3., 4., 2., 1.]]).log()  # (N, E)
+    chosen, weights = route(logits, TOP_K)  # each: (N, k)
+    load = torch.bincount(chosen.flatten(), minlength=EXPERTS)  # (E,)
+    torch.testing.assert_close(chosen, torch.tensor([[2, 0], [0, 2], [1, 0]]))
+    torch.testing.assert_close(weights, weights.new_tensor([4/7, 3/7]).expand_as(weights))
+    torch.testing.assert_close(load, torch.tensor([3, 1, 2, 0]))
+    values = torch.tensor([[1., 0.], [0., 0.], [2., 4.], [0., 0.]])  # (E, d)
+    first_output = weights[0] @ values[chosen[0]]  # (d,)
+    torch.testing.assert_close(first_output, torch.tensor([11/7, 16/7]))
+    print("Expert IDs:", chosen.tolist(), "weights:", weights.tolist())
+    print("First token output:", first_output.tolist(), "dispatch counts:", load.tolist())
+
+    def mix_first(scores, top_k):
+        ids, mixture = route(scores, top_k)  # each: (top_k,)
+        return mixture @ values[ids]  # (d,)
+
+    grad_top2 = torch.autograd.functional.jacobian(
+        lambda scores: mix_first(scores, 2), logits[0]
+    )  # (d, E), columns correspond to expert scores
+    grad_top1 = torch.autograd.functional.jacobian(
+        lambda scores: mix_first(scores, 1), logits[0]
+    )  # (d, E)
+    torch.testing.assert_close(grad_top2[:, 2], torch.tensor([12/49, 48/49]))
+    torch.testing.assert_close(grad_top1, torch.zeros_like(grad_top1))
+    print("Top-2 derivative for expert 2:", grad_top2[:, 2].tolist())
+
+    balanced = torch.eye(EXPERTS) * .6 + .1  # (E, E)
+    collapsed = balanced[0].expand_as(balanced)  # (E, E)
+    for probabilities, expected in ((balanced, 1.), (collapsed, 2.8)):
+        assigned = probabilities.argmax(-1)  # (N,)
+        fraction = torch.bincount(assigned, minlength=EXPERTS) / assigned.numel()  # (E,)
+        mean_prob = probabilities.mean(0)  # (E,)
+        loss = EXPERTS * (fraction @ mean_prob)
+        torch.testing.assert_close(loss, torch.tensor(expected))
+        print("Top-1 fraction:", fraction.tolist(), "mean probability:", mean_prob.tolist(),
+              f"balance loss: {loss.item():.4g}")
+    return chosen, load
+
+
 def main():
     torch.manual_seed(42)
     torch.set_num_threads(1)
-    keys, weights = route(torch.tensor([[3., 2., 4., 1.]]).log(), 2)
-    torch.testing.assert_close(keys, torch.tensor([[2, 0]]))
-    torch.testing.assert_close(weights, torch.tensor([[4/7, 3/7]]))
-    values = torch.tensor([[1., 0.], [0., 0.], [2., 4.], [0., 0.]])
-    torch.testing.assert_close((weights[..., None] * values[keys]).sum(dim=-2), torch.tensor([[11/7, 16/7]]))
+    swiglu_example()
+    chosen, load = routing_example()
 
     x = torch.randn(2, 5, WIDTH)
     changed = x.clone()
@@ -194,7 +253,7 @@ def main():
     assert (dense_ffn, sparse_ffn, active) == (2304, 9312, 4704)
     print(f"Dense FFN: {dense_ffn}; MoE total: {sparse_ffn}; MoE active per token: {active}")
     print("Dense and sparse block shapes, causal prefixes and explicit expert sums verified.")
-    figures()
+    figures(chosen, load)
 
 
 if __name__ == "__main__":

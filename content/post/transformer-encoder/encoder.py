@@ -1,4 +1,5 @@
 """Train a tiny post-norm encoder on a bidirectional comparison task."""
+import math
 from pathlib import Path
 
 import matplotlib
@@ -70,9 +71,50 @@ def check_padding(model):
     return (original[:, :5] - alternate[:, :5]).abs().max().item()
 
 
+def query_example():
+    q = torch.tensor([1., 1.]) * (math.sqrt(2) * math.log(2))  # (d_k,)
+    keys = torch.tensor([[1., 0.], [1., 1.], [0., 1.]])  # (T, d_k)
+    values = keys.clone()  # (T, d_v)
+    scores = q @ keys.T / math.sqrt(2)  # (T,)
+    masked = scores.clone()  # (T,)
+    masked[-1] = -torch.inf
+    weights = torch.stack((scores.softmax(0), masked.softmax(0)))  # (2, T)
+    outputs = weights @ values  # (2, d_v)
+    values[-1, 0] = 2.
+    delta = weights @ values - outputs  # (2, d_v)
+    padded = torch.cat((scores, scores.new_tensor([math.log(8)])))  # (T + 1,)
+    unmasked_padding = padded.softmax(0)  # (T + 1,)
+    padded[-1] = -torch.inf
+    masked_padding = padded.softmax(0)  # (T + 1,)
+    torch.testing.assert_close(weights, torch.tensor([[1/4, 1/2, 1/4], [1/3, 2/3, 0.]]))
+    torch.testing.assert_close(outputs, torch.tensor([[.75, .75], [1., 2/3]]))
+    torch.testing.assert_close(delta, torch.tensor([[.5, 0.], [0., 0.]]))
+    torch.testing.assert_close(unmasked_padding[-1], torch.tensor(.5))
+    torch.testing.assert_close(masked_padding[:-1], weights[0])
+    print("Query scores:", scores.tolist())
+    print("Bidirectional / causal weights:", weights.tolist(), "outputs:", outputs.tolist())
+    print("Change in output:", delta.tolist(), "padding weights:", masked_padding.tolist())
+    return weights
+
+
 def figures(model, losses):
     plt.rcParams.update({"svg.hashsalt": "transformer-encoder", "font.size": 10,
                          "text.color": "#25354a", "axes.titleweight": "bold"})
+    weights = query_example()
+    fig, ax = plt.subplots(figsize=(5.8, 2.2), layout="constrained")
+    ax.imshow(weights, cmap="Blues", vmin=0, vmax=1, aspect="auto")
+    ax.set_xticks(range(3), ["Left", "Query", "Right"])
+    ax.set_yticks(range(2), ["Bidirectional", "Causal"])
+    ax.set_title("Weights from the query position")
+    for row in range(2):
+        for col in range(3):
+            value = weights[row, col].item()
+            label = f"{value:.4f}" if value else "Masked"
+            ax.text(col, row, label, ha="center", va="center",
+                    color="white" if value > .55 else "#25354a")
+    fig.savefig(ROOT / "encoder-query.svg", metadata={"Date": None}, bbox_inches="tight")
+    plt.close(fig)
+
     fig, ax = plt.subplots(figsize=(8, 1.8), layout="constrained")
     ax.axis("off")
     ax.set(xlim=(0, 10), ylim=(0, 2))

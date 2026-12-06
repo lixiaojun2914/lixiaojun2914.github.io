@@ -1,4 +1,5 @@
 """Verify decoder visibility and train a short next-token task."""
+import math
 from pathlib import Path
 
 import matplotlib
@@ -97,9 +98,50 @@ def check_visibility():
             (baseline - padding).abs().max().item())
 
 
+def attention_example():
+    q = torch.eye(2) * (math.sqrt(2) * math.log(2))  # (T, d_k)
+    k = torch.tensor([[1., 0.], [0., 1.], [1., 1.]])  # (S, d_k)
+    v = torch.tensor([[3., 0.], [0., 6.], [9., 9.]])  # (S, d_v)
+    scores = q @ k.T / math.sqrt(2)  # (T, S)
+    source_padding = torch.tensor([False, False, True])  # (S,)
+    weights = scores.masked_fill(source_padding, -torch.inf).softmax(-1)  # (T, S)
+    outputs = weights @ v  # (T, d_v)
+    torch.testing.assert_close(weights, torch.tensor([[2/3, 1/3, 0.], [1/3, 2/3, 0.]]))
+    torch.testing.assert_close(outputs, torch.tensor([[2., 2.], [1., 4.]]))
+
+    causal = torch.ones((2, 2), dtype=torch.bool).triu(1)  # (T, T)
+    full = (scores[:, :2].masked_fill(causal, -torch.inf).softmax(-1)
+            @ v[:2])  # (T, d_v)
+    cached_k, cached_v = k[:1], v[:1]  # (1, d_k), (1, d_v)
+    extended_k = torch.cat((cached_k, k[1:2]))  # (T, d_k)
+    extended_v = torch.cat((cached_v, v[1:2]))  # (T, d_v)
+    last = ((q[-1] @ extended_k.T / math.sqrt(2)).softmax(-1)
+            @ extended_v)  # (d_v,)
+    torch.testing.assert_close(last, full[-1])
+    print("Cross-attention scores:", scores.tolist())
+    print("Cross-attention weights:", weights.tolist(), "outputs:", outputs.tolist())
+    print("Final row, full causal / cached:", full[-1].tolist(), last.tolist())
+    return weights
+
+
 def figures(losses):
     plt.rcParams.update({"svg.hashsalt": "transformer-decoder", "font.size": 10,
                          "text.color": INK, "axes.titleweight": "bold"})
+    weights = attention_example()
+    fig, ax = plt.subplots(figsize=(5.6, 2.3), layout="constrained")
+    ax.imshow(weights, cmap="Blues", vmin=0, vmax=1, aspect="auto")
+    ax.set_xticks(range(3), ["Source 1", "Source 2", "Source PAD"])
+    ax.set_yticks(range(2), ["Target 1", "Target 2"])
+    ax.set_title("Cross-attention weights")
+    for row in range(2):
+        for col in range(3):
+            value = weights[row, col].item()
+            label = f"{value:.4f}" if value else "Masked"
+            ax.text(col, row, label, ha="center", va="center",
+                    color="white" if value > .55 else INK)
+    fig.savefig(ROOT / "decoder-cross-attention.svg", metadata={"Date": None}, bbox_inches="tight")
+    plt.close(fig)
+
     fig, ax = plt.subplots(figsize=(8.6, 2.8), layout="constrained")
     ax.set(xlim=(0, 10), ylim=(0, 3))
     ax.axis("off")
