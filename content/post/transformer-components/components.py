@@ -1,22 +1,67 @@
 """Check the Transformer component examples and reproduce their figures."""
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 BLUE, GREEN, INK = "#315dba", "#117765", "#25354a"
 
 
+def merge_pair(symbols, pair):
+    merged = []
+    i = 0
+    while i < len(symbols):
+        if symbols[i:i + 2] == pair:
+            merged.append("".join(pair))
+            i += 2
+        else:
+            merged.append(symbols[i])
+            i += 1
+    return tuple(merged)
+
+
+def train_bpe(corpus, steps):
+    words = Counter({tuple(word): count for word, count in corpus.items()})
+    rules = []
+    for _ in range(steps):
+        pairs = Counter()
+        for word, count in words.items():
+            for pair in zip(word, word[1:]):
+                pairs[pair] += count
+        if not pairs:
+            break
+        pair = min(pairs, key=lambda p: (-pairs[p], p))
+        rules.append(pair)
+        updated = Counter()
+        for word, count in words.items():
+            updated[merge_pair(word, pair)] += count
+        words = updated
+    return rules
+
+
+def encode_bpe(text, rules):
+    symbols = tuple(text)
+    for pair in rules:
+        symbols = merge_pair(symbols, pair)
+    return symbols
+
+
+def softmax(scores):
+    shifted = scores - scores.max(axis=-1, keepdims=True)
+    unnormalized = np.exp(shifted)
+    return unnormalized / unnormalized.sum(axis=-1, keepdims=True)
+
+
 def attention(q, k, v, mask=None):
     scores = q @ k.T / np.sqrt(q.shape[-1])
     if mask is not None:
         scores = np.where(mask, scores, -np.inf)
-    shifted = scores - scores.max(axis=-1, keepdims=True)
-    unnormalized = np.exp(shifted)
-    weights = unnormalized / unnormalized.sum(axis=-1, keepdims=True)
+    weights = softmax(scores)
     return weights, weights @ v
 
 
@@ -57,6 +102,98 @@ def embedding_figure():
     box(ax, 7.95, 1, "Input matrix X\n" + r"$[1,0],\ [0,1],\ [1,1]$",
         edge=GREEN, fill="#eaf6f1")
     save(fig, "embedding-lookup.svg")
+
+
+def content_figure(weights):
+    fig, ax = plt.subplots(figsize=(8.3, 3.0))
+    ax.set(xlim=(0, 12), ylim=(0, 4.5))
+    ax.axis("off")
+    for x, label in ((1.1, "Query"), (3.5, "Keys"),
+                     (6, "Weights"), (8.4, "Values")):
+        ax.text(x, 4.14, label, ha="center", fontweight="bold")
+    box(ax, 1.1, 2.2, "q = (0, 1)", fill="#edf3ff")
+    for y, key, weight, value in zip((3.35, 2.2, 1.05),
+                                     ("(1, 0)", "(0, 1)", "(1, 1)"),
+                                     weights, ("(2, 0)", "(0, 1)", "(2, 1)")):
+        box(ax, 3.5, y, key)
+        box(ax, 6, y, f"{weight:.3f}")
+        box(ax, 8.4, y, value, edge=GREEN)
+        arrow(ax, 1.97, 2.2, 2.76, y)
+        arrow(ax, 4.14, y, 5.37, y)
+        arrow(ax, 6.64, y, 7.68, y)
+        arrow(ax, 9.08, y, 10.0, 2.2, GREEN)
+    box(ax, 10.87, 2.2, "Weighted sum", edge=GREEN, fill="#eaf6f1")
+    ax.text(4.76, .45, "dot product, scale, softmax", ha="center", color=BLUE)
+    ax.text(8.4, .45, "weight each value", ha="center", color=GREEN)
+    save(fig, "attention-content.svg")
+
+
+def heads_figure():
+    fig, ax = plt.subplots(figsize=(8.3, 2.55))
+    ax.set(xlim=(0, 12), ylim=(0, 4))
+    ax.axis("off")
+    box(ax, 1, 2, "Input X", fill="#edf3ff")
+    for y, name, color in ((3.1, "Head 1", BLUE), (.9, "Head 2", GREEN)):
+        box(ax, 3.4, y, name + "\nQ, K and V", edge=color)
+        box(ax, 6, y, "Attention\n" + r"$T\times d_v$", edge=color)
+        arrow(ax, 1.65, 2, 2.47, y, color)
+        arrow(ax, 4.4, y, 5.15, y, color)
+        arrow(ax, 6.77, y, 7.79, 2, color)
+    box(ax, 8.62, 2, "Concatenate\n" + r"$T\times 2d_v$", fill="#edf3ff")
+    arrow(ax, 9.52, 2, 10.05, 2)
+    box(ax, 10.91, 2, "Project\n" + r"$T\times d_{\mathrm{model}}$", edge=GREEN)
+    save(fig, "multi-head-attention.svg")
+
+
+def cls_figure():
+    fig, ax = plt.subplots(figsize=(8.2, 2.5))
+    ax.set(xlim=(0, 12), ylim=(0, 3.4))
+    ax.axis("off")
+    for y, label in zip((2.7, 1.95, 1.2, .45), ("[CLS]", "Token 0", "Token 1", "Token 2")):
+        box(ax, 1.25, y, label, edge=GREEN if y == 2.7 else BLUE)
+        arrow(ax, 2.02, y, 4.02, 1.58, GREEN if y == 2.7 else BLUE)
+    box(ax, 4.95, 1.58, "Bidirectional\nencoder", fill="#edf3ff")
+    arrow(ax, 6.03, 1.58, 7.01, 1.58, GREEN)
+    box(ax, 7.89, 1.58, "Final [CLS]\nrow", edge=GREEN, fill="#eaf6f1")
+    arrow(ax, 8.84, 1.58, 9.83, 1.58, GREEN)
+    box(ax, 10.69, 1.58, "Classifier", edge=GREEN)
+    save(fig, "cls-readout.svg")
+
+
+def statistics_figure(x):
+    fig, axes = plt.subplots(1, 3, figsize=(8.2, 2.65), layout="constrained")
+    items = (("BatchNorm", "center and scale", (-.49, -.49), .98, 2.98),
+             ("LayerNorm", "center and scale", (-.49, -.49), 1.98, .98),
+             ("RMSNorm", "scale by RMS", (-.49, -.49), 1.98, .98))
+    for ax, (title, method, xy, width, height) in zip(axes, items):
+        ax.imshow(x, cmap="Blues", vmin=0, vmax=13)
+        ax.add_patch(Rectangle(xy, width, height, fill=False, edgecolor=GREEN, lw=2.1))
+        for (i, j), value in np.ndenumerate(x):
+            ax.text(j, i, f"{value:g}", ha="center", va="center", color=INK)
+        ax.set(xticks=range(2), yticks=range(3), xlabel=method, title=title)
+        ax.grid(False)
+    save(fig, "normalization-axes.svg")
+
+
+def gradient_figure():
+    depth = np.arange(21)
+    gap = np.linspace(0, 12, 200)
+    probabilities = softmax(np.column_stack((gap, np.zeros_like(gap))))[:, 0]
+    fig, ax = plt.subplots(figsize=(6.1, 2.5), layout="constrained")
+    ax.plot(gap, probabilities, label="Winning probability", color=BLUE)
+    ax.plot(gap, probabilities * (1 - probabilities), label="Local derivative", color=GREEN)
+    ax.set(xlabel="Score gap", title="Softmax saturates as scores separate")
+    ax.legend(frameon=False, fontsize=9)
+    ax.grid(alpha=.26)
+    save(fig, "softmax-saturation.svg")
+
+    fig, ax = plt.subplots(figsize=(6.1, 2.5), layout="constrained")
+    ax.semilogy(depth, .5**depth, label="Plain layers", color=BLUE)
+    ax.semilogy(depth, .99**depth, label="Small residual updates", color=GREEN)
+    ax.set(xlabel="Layers", ylabel="Gradient magnitude", title="Gradient products across layers")
+    ax.legend(frameon=False, fontsize=9)
+    ax.grid(alpha=.26)
+    save(fig, "residual-gradients.svg")
 
 
 def attention_figure(full, causal):
@@ -114,6 +251,9 @@ def main():
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10,
                          "text.color": INK, "axes.titleweight": "bold",
                          "svg.hashsalt": "transformer-components"})
+    rules = train_bpe({"ab": 3, "abc": 2, "bc": 1}, 2)
+    assert rules == [("a", "b"), ("ab", "c")]
+    assert encode_bpe("ababc", rules) == ("ab", "abc")
     embedding = np.array([[1., 0.], [1., 1.], [0., 1.]])
     x = embedding[[0, 2, 1]]
     v = x @ np.diag([2., 1.])
@@ -127,9 +267,17 @@ def main():
     np.testing.assert_allclose(causal[1], [2 / (1 + t), t / (1 + t)])
     np.testing.assert_allclose(causal_weights.sum(axis=1), 1)
     np.testing.assert_array_equal(causal_weights[~mask], 0)
+    p = softmax(np.array([[1., 0.], [8., 0.]]))[:, 0]
+    np.testing.assert_allclose(p * (1 - p), [.19661193, .00033524], rtol=2e-5)
 
     q, k = np.array([1., 2.]), np.array([3., -1.])
     np.testing.assert_allclose(rotate(q, .3) @ rotate(k, .7), q @ rotate(k, .4))
+    first_axis = np.array([1., 0.])
+    for left, right in ((1, 2), (3, 4)):
+        dot = rotate(first_axis, left * np.pi / 4) @ rotate(first_axis, right * np.pi / 4)
+        np.testing.assert_allclose(dot, np.sqrt(2) / 2)
+    np.testing.assert_allclose(.5**20, 9.5367431640625e-7)
+    np.testing.assert_allclose(.99**20, .8179069375972308)
     a = np.array([[1., 3.], [2., 5.], [4., 6.]])
     b = a.copy()
     b[1:] += 8
@@ -138,14 +286,23 @@ def main():
     np.testing.assert_allclose(normalize(a, axis=1)[0], normalize(b, axis=1)[0])
     np.testing.assert_allclose(normalize(a, axis=1, center=False)[0],
                                normalize(b, axis=1, center=False)[0])
+    np.testing.assert_allclose(normalize(a + 2, 1), normalize(a, 1))
+    assert not np.allclose(normalize(a + 2, 1, False), normalize(a, 1, False))
 
+    print("BPE merge order:", rules)
+    print("BPE inference on ababc:", encode_bpe("ababc", rules))
     print(f"Query 1 unmasked: {full_weights[1].round(4)} -> {full[1].round(4)}")
     print(f"Query 1 causal:   {causal_weights[1].round(4)} -> {causal[1].round(4)}")
     print("First row, BatchNorm / LayerNorm / RMSNorm:",
           batch[0].round(4), normalize(a, 1)[0].round(4), normalize(a, 1, False)[0].round(4))
     embedding_figure()
+    content_figure(full_weights[1])
+    heads_figure()
     attention_figure(full_weights, causal_weights)
     rotation_figure(q, k)
+    cls_figure()
+    statistics_figure(a)
+    gradient_figure()
     norm_figure()
 
 
