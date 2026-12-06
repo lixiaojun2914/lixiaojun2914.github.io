@@ -142,6 +142,11 @@ def position_demo():
     report(positions=positions, frequencies=omega, angles=angles, sinusoidal=PE)
     np.testing.assert_allclose(PE[0], [0, 1, 0, 1])
     np.testing.assert_allclose(PE[1], [-.7568025, -.6536436, .03998933, .9992001], rtol=1e-6)
+    d_rot, p = 8, 4
+    frequencies = 10000. ** (-np.arange(0, d_rot, 2) / d_rot)  # shape: (4,)
+    rope_angles = p * frequencies  # shape: (4,)
+    report(rope_position=p, rope_frequencies=frequencies, rope_angles=rope_angles)
+    np.testing.assert_allclose(rope_angles, [4, .4, .04, .004])
     q = np.array([1., 0.])  # shape: (2,)
     k = q.copy()  # shape: (2,)
     theta = np.pi / 4
