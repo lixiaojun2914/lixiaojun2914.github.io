@@ -133,10 +133,17 @@ def mask_demo():
 
 
 def position_demo():
-    e = np.array([1., 0.])  # shape: (2,)
-    A = np.array([[0., 0.], [.5, -.5]])  # shape: (2, 2)
-    report(absolute=A + e)
-    q, k = e, e.copy()  # each: (2,)
+    d_model = 4
+    positions = np.array([0, 4])  # shape: (2,)
+    omega = 10000. ** (-np.arange(0, d_model, 2) / d_model)  # shape: (2,)
+    angles = positions[:, None] * omega  # shape: (2, 2)
+    PE = np.empty((len(positions), d_model))  # shape: (2, 4)
+    PE[:, 0::2], PE[:, 1::2] = np.sin(angles), np.cos(angles)
+    report(positions=positions, frequencies=omega, angles=angles, sinusoidal=PE)
+    np.testing.assert_allclose(PE[0], [0, 1, 0, 1])
+    np.testing.assert_allclose(PE[1], [-.7568025, -.6536436, .03998933, .9992001], rtol=1e-6)
+    q = np.array([1., 0.])  # shape: (2,)
+    k = q.copy()  # shape: (2,)
     theta = np.pi / 4
     for i, j in ((1, 2), (3, 4)):
         R_i, R_j = rotation(i * theta), rotation(j * theta)  # each: (2, 2)
