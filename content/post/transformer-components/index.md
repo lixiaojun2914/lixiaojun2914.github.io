@@ -89,7 +89,9 @@ E=\begin{pmatrix}1&1\\2&1\\0&1\\1&0\end{pmatrix},
 X=\begin{pmatrix}1&0\\0&1\\1&1\end{pmatrix}
 \]
 
-![词元 hmm、mm、h 的编号为 3、2、0，依次查对应的嵌入行后得到三行两列的输入矩阵](embedding-lookup.svg)
+![上半图将 hmmmm h 切成 hmm、mm、h 并查词表得到编号 3、2、0。下半图按编号从 E 取第 3、2、0 行，依次放入 X](embedding-lookup.svg)
+
+上半图在得到编号时结束，属于分词器。下半图属于模型的嵌入层。同色的行表示同一个向量在 \(E\) 和 \(X\) 中的位置。例如编号 \(3\) 在 \(E\) 中位于最后一行，在 \(X\) 中是第一行。
 
 ### 1.4 代码
 
@@ -151,14 +153,15 @@ def tokenization_demo():
     for round_id, pair in enumerate(rules, 1):
         symbols = [merge_pair(word, pair) for word in symbols]
         print(f"编码第 {round_id} 步", symbols)
-    ids = [vocab[token] for word in symbols for token in word]  # shape: (T,)；Python 列表
+    tokens = [token for word in symbols for token in word]
+    ids = [vocab[token] for token in tokens]  # shape: (T,)；Python 列表
     assert ids == [3, 2, 0]
     print("编号", ids)
     E = np.array([[1, 1], [2, 1], [0, 1], [1, 0]])  # shape: (4, 2)
     X = E[ids]  # shape: (3, 2)
     print("E =\n", E, sep="")
     print("X =\n", X, sep="")
-    return X
+    return text, tokens, ids, E, X
 
 
 tokenization_demo()

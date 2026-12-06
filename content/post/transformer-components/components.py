@@ -62,14 +62,15 @@ def tokenization_demo():
     for round_id, pair in enumerate(rules, 1):
         symbols = [merge_pair(word, pair) for word in symbols]
         print(f"编码第 {round_id} 步", symbols)
-    ids = [vocab[token] for word in symbols for token in word]  # shape: (T,)；Python 列表
+    tokens = [token for word in symbols for token in word]
+    ids = [vocab[token] for token in tokens]  # shape: (T,)；Python 列表
     assert ids == [3, 2, 0]
     print("编号", ids)
     E = np.array([[1, 1], [2, 1], [0, 1], [1, 0]])  # shape: (4, 2)
     X = E[ids]  # shape: (3, 2)
     print("E =\n", E, sep="")
     print("X =\n", X, sep="")
-    return X
+    return text, tokens, ids, E, X
 
 
 def softmax(scores):
@@ -112,16 +113,35 @@ def arrow(ax, x0, y0, x1, y1, color=BLUE):
                                 shrinkA=0, shrinkB=0))
 
 
-def embedding_figure():
-    fig, ax = plt.subplots(figsize=(8, 1.5))
-    ax.set(xlim=(0, 10), ylim=(0, 2))
+def embedding_figure(text, tokens, ids, E, X):
+    fig, ax = plt.subplots(figsize=(8.5, 3.6), layout="constrained")
+    ax.set(xlim=(0, 12), ylim=(0, 5.5))
     ax.axis("off")
-    box(ax, 1.3, 1, "Token IDs\n3, 2, 0", fill="#edf3ff")
-    arrow(ax, 2.15, 1, 3.12, 1)
-    box(ax, 4.2, 1, "Gather rows\n" + r"$E[3],\ E[2],\ E[0]$")
-    arrow(ax, 5.3, 1, 6.28, 1)
-    box(ax, 7.95, 1, "Input matrix X\n" + r"$[1,0],\ [0,1],\ [1,1]$",
-        edge=GREEN, fill="#eaf6f1")
+    box(ax, 1.55, 4.45, "Text\n" + text)
+    box(ax, 5.95, 4.45, "Tokens\n" + " · ".join(tokens), fill="#edf3ff")
+    box(ax, 10.45, 4.45, "Token IDs\n" + str(ids), fill="#edf3ff")
+    for start, stop, label in ((2.58, 4.7, "BPE"), (7.22, 9.26, "Vocabulary lookup")):
+        arrow(ax, start, 4.45, stop, 4.45)
+        ax.text((start + stop) / 2, 4.62, label, ha="center", va="bottom", color=BLUE)
+
+    ax.axhline(3.63, color="#d2dbe6", lw=1)
+    colors = ("#dbe8ff", "#d8f1e8", "#ffe8cc")
+    ax.text(2.55, 3.25, "Embedding table E", ha="center", fontweight="bold")
+    ax.text(9.72, 3.25, "Input matrix X", ha="center", fontweight="bold")
+
+    def row(left, y, tag, values, fill):
+        ax.add_patch(Rectangle((left, y - .23), 3.65, .46, fc=fill, ec="#c6d1df", lw=.8))
+        ax.text(left + .54, y, tag, ha="center", va="center")
+        for i, value in enumerate(values):
+            ax.text(left + 1.8 + .96 * i, y, str(value), ha="center", va="center")
+
+    for index, values in enumerate(E):
+        fill = colors[ids.index(index)] if index in ids else "#f2f5f8"
+        row(.72, 2.75 - index * .58, f"E[{index}]", values, fill)
+    for pos, (index, values) in enumerate(zip(ids, X)):
+        row(7.9, 2.75 - pos * .58, f"E[{index}]", values, colors[pos])
+    arrow(ax, 4.72, 2.15, 7.56, 2.15, GREEN)
+    ax.text(6.14, 2.32, "Gather rows in ID order", ha="center", color=GREEN)
     save(fig, "embedding-lookup.svg")
 
 
@@ -272,7 +292,7 @@ def main():
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10,
                          "text.color": INK, "axes.titleweight": "bold",
                          "svg.hashsalt": "transformer-components"})
-    x = tokenization_demo()  # shape: (3, 2)
+    text, tokens, ids, embedding, x = tokenization_demo()  # E: (4, 2), X: (3, 2)
     v = x @ np.diag([2., 1.])
     mask = np.tril(np.ones((len(x), len(x)), dtype=bool))
     full_weights, full = attention(x, x, v)
@@ -310,7 +330,7 @@ def main():
     print(f"Query 1 causal:   {causal_weights[1].round(4)} -> {causal[1].round(4)}")
     print("First row, BatchNorm / LayerNorm / RMSNorm:",
           batch[0].round(4), normalize(a, 1)[0].round(4), normalize(a, 1, False)[0].round(4))
-    embedding_figure()
+    embedding_figure(text, tokens, ids, embedding, x)
     content_figure(full_weights[1])
     heads_figure()
     attention_figure(full_weights, causal_weights)
