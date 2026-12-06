@@ -26,9 +26,10 @@ def merge_pair(symbols, pair):
 
 
 def train_bpe(corpus, steps):
-    words = Counter({tuple(word): count for word, count in corpus.items()})
+    words = Counter(tuple(word) for word in corpus.split())
+    print("初始序列及词频", dict(words))
     rules = []
-    for _ in range(steps):
+    for round_id in range(1, steps + 1):
         pairs = Counter()
         for word, count in words.items():
             for pair in zip(word, word[1:]):
@@ -37,18 +38,38 @@ def train_bpe(corpus, steps):
             break
         pair = min(pairs, key=lambda p: (-pairs[p], p))
         rules.append(pair)
+        print(f"第 {round_id} 轮计数", dict(pairs))
+        print(f"第 {round_id} 轮规则", pair, "→", "".join(pair))
         updated = Counter()
         for word, count in words.items():
             updated[merge_pair(word, pair)] += count
         words = updated
+        print(f"第 {round_id} 轮后", dict(words))
     return rules
 
 
-def encode_bpe(text, rules):
-    symbols = tuple(text)
-    for pair in rules:
-        symbols = merge_pair(symbols, pair)
-    return symbols
+def tokenization_demo():
+    corpus = "hmmm hmmm hmm"
+    print("语料", corpus)
+    rules = train_bpe(corpus, steps=2)
+    assert rules == [("m", "m"), ("h", "mm")]
+    assert merge_pair(tuple("hmmm"), rules[0]) == ("h", "mm", "m")
+    vocab = {token: i for i, token in enumerate(("h", "m", "mm", "hmm"))}
+    print("词表", vocab)
+    text = "hmmmm h"
+    symbols = [tuple(word) for word in text.split()]
+    print("编码输入", text, symbols)
+    for round_id, pair in enumerate(rules, 1):
+        symbols = [merge_pair(word, pair) for word in symbols]
+        print(f"编码第 {round_id} 步", symbols)
+    ids = [vocab[token] for word in symbols for token in word]  # shape: (T,)；Python 列表
+    assert ids == [3, 2, 0]
+    print("编号", ids)
+    E = np.array([[1, 1], [2, 1], [0, 1], [1, 0]])  # shape: (4, 2)
+    X = E[ids]  # shape: (3, 2)
+    print("E =\n", E, sep="")
+    print("X =\n", X, sep="")
+    return X
 
 
 def softmax(scores):
@@ -95,9 +116,9 @@ def embedding_figure():
     fig, ax = plt.subplots(figsize=(8, 1.5))
     ax.set(xlim=(0, 10), ylim=(0, 2))
     ax.axis("off")
-    box(ax, 1.3, 1, "Token IDs\n0, 2, 1", fill="#edf3ff")
+    box(ax, 1.3, 1, "Token IDs\n3, 2, 0", fill="#edf3ff")
     arrow(ax, 2.15, 1, 3.12, 1)
-    box(ax, 4.2, 1, "Gather rows\n" + r"$E[0],\ E[2],\ E[1]$")
+    box(ax, 4.2, 1, "Gather rows\n" + r"$E[3],\ E[2],\ E[0]$")
     arrow(ax, 5.3, 1, 6.28, 1)
     box(ax, 7.95, 1, "Input matrix X\n" + r"$[1,0],\ [0,1],\ [1,1]$",
         edge=GREEN, fill="#eaf6f1")
@@ -251,11 +272,7 @@ def main():
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10,
                          "text.color": INK, "axes.titleweight": "bold",
                          "svg.hashsalt": "transformer-components"})
-    rules = train_bpe({"ab": 3, "abc": 2, "bc": 1}, 2)
-    assert rules == [("a", "b"), ("ab", "c")]
-    assert encode_bpe("ababc", rules) == ("ab", "abc")
-    embedding = np.array([[1., 0.], [1., 1.], [0., 1.]])
-    x = embedding[[0, 2, 1]]
+    x = tokenization_demo()  # shape: (3, 2)
     v = x @ np.diag([2., 1.])
     mask = np.tril(np.ones((len(x), len(x)), dtype=bool))
     full_weights, full = attention(x, x, v)
@@ -289,8 +306,6 @@ def main():
     np.testing.assert_allclose(normalize(a + 2, 1), normalize(a, 1))
     assert not np.allclose(normalize(a + 2, 1, False), normalize(a, 1, False))
 
-    print("BPE merge order:", rules)
-    print("BPE inference on ababc:", encode_bpe("ababc", rules))
     print(f"Query 1 unmasked: {full_weights[1].round(4)} -> {full[1].round(4)}")
     print(f"Query 1 causal:   {causal_weights[1].round(4)} -> {causal[1].round(4)}")
     print("First row, BatchNorm / LayerNorm / RMSNorm:",

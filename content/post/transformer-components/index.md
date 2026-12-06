@@ -15,11 +15,11 @@ Transformer 处理的是一串向量。文本如何变成这些向量？一个�
 
 ## 一、从文本到输入矩阵
 
-### 1.1 分词器的定义
+### 1.1 定义
 
-**分词器（tokenizer）把原始文本编码成一串整数编号。** 它先按给定的规则把文本切成有序的片段，每个片段称为**词元（token）**，再用词表把词元映射为编号。词表规定「片段对应哪个编号」，切分规则规定「从哪里切开」。模型拿到编号之后，才用嵌入表把编号转换成向量。
+**分词器（tokenizer）**接收一段文本，按切分规则得到有序词元，再用词表映射 \(v\) 将每个词元转换成整数编号。若词表大小为 \(\lvert\mathcal V\rvert\)，输出就是一个长度为 \(T\) 的整数序列，每项在 \(0\) 到 \(\lvert\mathcal V\rvert-1\) 之间。这里的 \(T\) 是切分后得到的词元数。嵌入查表接收这个编号序列和矩阵 \(E\in\mathbb R^{\lvert\mathcal V\rvert\times d_{\mathrm{model}}}\)，输出 \(X\in\mathbb R^{T\times d_{\mathrm{model}}}\)。\(X\) 的第 \(i\) 行是编号 \(v(t_i)\) 在 \(E\) 中对应的行，\(t_i\) 是第 \(i\) 个词元。
 
-### 1.2 常见的分词方法
+常见方法的区别在于切分规则。
 
 | 方法 | 怎样决定切分位置 | 主要取舍 |
 | --- | --- | --- |
@@ -29,44 +29,140 @@ Transformer 处理的是一串向量。文本如何变成这些向量？一个�
 | WordPiece | 以 BERT 使用的编码方式为例，从当前位置找词表中能够匹配的最长片段，再继续处理剩余部分。 | 每一步只做局部选择。无法完整覆盖一个词时，BERT 的实现会返回未知词元。[Fast WordPiece Tokenization](https://aclanthology.org/2021.emnlp-main.160/) |
 | Unigram | 给每个子词一个概率，用各子词概率的乘积给整种切分打分。确定性编码选得分最高的切分。 | 可以在同一词表下比较或抽样不同的切分。[Unigram 子词模型](https://aclanthology.org/P18-1007/) |
 
-本篇选择 **BPE**，因为两轮频次统计就能看清词表怎样从语料长出来，也能直观看到词表大小和序列长度的取舍。允许更多合并时，常见片段通常可以压缩成更少的词元，模型要为新增词元保留更多嵌入行。若保留全部 256 个字节作为基础符号，即使新文本里出现训练时没有见过的字符，也可以从它的 UTF-8 字节开始编码。
+本节选 BPE，因为从少量基本符号出发，只增加两条规则就能手算词表和编码结果。它在词表容量与编码长度之间提供了一个可调的取舍。训练语料变了，学出的合并顺序也可能变化。若实现将全部 UTF-8 字节都放进基础词表，未见字符仍可按字节编码。
 
-### 1.3 BPE 的定义与原理
+**BPE（Byte Pair Encoding，字节对编码）**接收训练语料、基本符号和合并次数上限，输出词表和有序合并规则。每条规则形如 \((a,b)\mapsto ab\)，其中 \(a,b\) 是已经存在的符号。编码阶段接收新文本和训练所得的规则，输出合并后的词元序列。本文采用字符级的简化版本，假设空白是词的边界，只允许词内合并，忽略词尾标记。有多个频次并列的相邻对时，示例代码用符号对的字典序决定选择。若出现词表不能覆盖的字符，这个版本在编号查找时会报错。
 
-BPE（Byte Pair Encoding，字节对编码）在这里是一种**从基本符号出发，按相邻对的频次逐步构造子词**的方法。基本符号可以是字符，也可以是字节。第一轮合并得到的子词会进入下一轮的统计，因此后续可以把一个子词和另一个符号继续合并。
+### 1.2 推导
 
-**训练分词器**时，先把训练语料写成基本符号序列。统计所有允许合并的相邻符号对，选频次最高的一对，把它们的非重叠出现合成一个新符号。将这个符号加入词表，记录合并规则，再基于更新后的序列重新统计。达到设定的合并次数或词表大小后结束。
-
-**编码新文本**时，词表和规则已经固定。从基本符号开始，按已学习的优先次序应用可用的合并规则，再将最终词元查成编号。此时无需重新统计输入里的相邻对频次。[子词 BPE](https://aclanthology.org/P16-1162/)
-
-### 1.4 手算一个 BPE 例子
-
-假设训练语料里有 3 次 `ab`、2 次 `abc` 和 1 次 `bc`。这里把它们看成已经分开的词，合并只发生在每个词内部。初始词表是 `a`、`b`、`c`。
-
-| 阶段 | 当前符号序列及出现次数 | 相邻对及频次 | 本轮合并 |
-| --- | --- | --- | --- |
-| 初始 | `a b` × 3，`a b c` × 2，`b c` × 1 | `(a,b)` 为 5，`(b,c)` 为 3 | `a + b → ab` |
-| 第一轮后 | `ab` × 3，`ab c` × 2，`b c` × 1 | `(ab,c)` 为 2，`(b,c)` 为 1 | `ab + c → abc` |
-
-第一轮中，`(a,b)` 在 `ab` 和 `abc` 两种词里都出现，所以频次为 \(3+2=5\)。合并后，`abc` 里的 `b` 已经属于 `ab`，所以第二轮应统计 `(ab,c)`。停止于两轮时，词表新增 `ab` 和 `abc`。
-
-现在编码新输入 `ababc`，把它当作一个可以在内部合并的片段。第一次规则把两处 `a b` 合为 `ab`，得到 `ab / ab / c`。第二次规则合并后两项，得到 `ab / abc`。若按 `a, b, c, ab, abc` 的顺序编号，输出就是 `[3, 4]`。这两项仍是整数，下一节才会把它们查成向量。
-
-### 1.5 用编号查嵌入表
-
-编号只负责索引。设模型宽度为 \(d_{\mathrm{model}}\)、词表大小为 \(\lvert\mathcal V\rvert\)，模型有一张 \(\lvert\mathcal V\rvert\times d_{\mathrm{model}}\) 的嵌入表 \(E\)。读入一个编号，就取表中同编号的行。
-
-接下来单独取三项查表例子 `[0, 2, 1]`，便于后面手算注意力。按顺序取 \(E\) 的第 \(0,2,1\) 行得到 \(X\)。
+**第一步，统计候选对。** 设某轮处理一个长为 \(m\) 的符号序列 \(s=(s_0,\ldots,s_{m-1})\)，这个序列在语料中出现 \(f\) 次。每个起点 \(i\) 只检查一次左右相邻的两个符号，该序列对候选 \((a,b)\) 的频次贡献为
 
 \[
-E=\begin{pmatrix}1&0\\1&1\\0&1\end{pmatrix},
+f\sum_{i=0}^{m-2}\mathbf 1\{(s_i,s_{i+1})=(a,b)\}
+\]
+
+将所有词的贡献相加得到本轮频次。不同起点可以共享一个位置，长度不足二的序列贡献零。这里按词统计。如果实现允许跨空格合并，就需要改变序列边界再统计。
+
+**第二步，选定规则。** 本轮频次最高的对成为本轮的合并规则。
+
+**第三步，执行合并。** 从左向右扫描，命中就消费两个旧符号并输出一个新符号，所以下次检查从 \(i+2\) 开始。未命中只消费一个，从 \(i+1\) 继续。这来自同一个输入位置只能出现在一个输出词元中的约束。计数遍历所有起点，实际合并每次最多消费两个位置。用更新后的序列重新统计，直到达到轮数上限或没有相邻对。[子词 BPE，算法 1](https://aclanthology.org/P16-1162.pdf)
+
+**第四步，编码。** 按学到的顺序，对新文本依次应用训练所得的规则。这个阶段使用已固定的规则优先级。
+
+**第五步，查表。** 对最终的 \(t_0,\ldots,t_{T-1}\) 逐项取编号得到序列 `ids`。按照定义，\(X_{i,:}=E_{v(t_i),:}\)，所以一次索引即可得到所有行，写作 `X = E[ids]`。
+
+### 1.3 例子
+
+训练语料就下面这一行，共三个词，中间由空格隔开。这个例子按空格预切分，只统计每个词内部的相邻对。空格没有加入词表，也不参与合并。初始词表只有 `h` 和 `m`。
+
+~~~text
+hmmm hmmm hmm
+~~~
+
+**第一轮先统计，再合并。** 对一个 `hmmm`，把三个 `m` 按位置记成 `m₁ m₂ m₃`。从左到右滑动一个宽度为二的窗口，依次看到 `(h,m₁)`、`(m₁,m₂)` 和 `(m₂,m₃)`。后两对共享 `m₂`，但它们从不同位置开始，所以 `(m,m)` 计两次。
+
+| 原词 | 出现次数 | 一个词内统计到的相邻对 |
+| --- | ---: | --- |
+| `hmmm` | 2 | `(h,m)` 一次，`(m,m)` 两次 |
+| `hmm` | 1 | `(h,m)` 一次，`(m,m)` 一次 |
+
+整行语料中，`(h,m)` 共 \(2\times1+1=3\) 次，`(m,m)` 共 \(2\times2+1=5\) 次。第一条规则因此是 `m + m → mm`。
+
+执行合并时，从左到右替换**互不重叠**的相邻对。对 `h m₁ m₂ m₃` 来说，先把 `m₁ m₂` 合成一个词元 `mm`。`m₂` 已经包含在新词元里，最后的 `m₃` 保留。这里**统计到两对，实际只合并一次**。可对照原论文第 3.2 节的算法，统计遍历每对相邻位置，替换发生在另一步。[子词 BPE 的算法说明](https://aclanthology.org/P16-1162.pdf)
+
+**第二轮用合并后的序列重新统计。** 下表中的分隔点表示词元边界，`mm` 已经是一个整体。
+
+| 原词 | 第一轮后 | 两个相邻词元的累计次数 |
+| --- | --- | --- |
+| 两个 `hmmm` | 两个 `h · mm · m` | `(h,mm)` 两次，`(mm,m)` 两次 |
+| 一个 `hmm` | 一个 `h · mm` | `(h,mm)` 一次 |
+
+`(h,mm)` 共三次，`(mm,m)` 共两次。第二条规则是 `h + mm → hmm`。第二轮结束后，整行的三个词依次变成 `hmm · m`、`hmm · m`、`hmm`。给词表 `h, m, mm, hmm` 依次编号 \(0,1,2,3\)。
+
+**编码新输入。** 对文本 `hmmmm h`，初始的两个符号序列分别是 `h · m · m · m · m` 和 `h`。先处理第一个词 `hmmmm`。规则一把四个 `m` 两两合并，得到 `h · mm · mm`。规则二把开头两项合并，得到 `hmm · mm`。空格后的独立字符 `h` 保持原样，因此整个输入的词元是 `hmm · mm · h`，编号为 `[3, 2, 0]`。
+
+**查嵌入表。** 为手算指定 \(d_{\mathrm{model}}=2\) 和下列 \(E\)。沿用 `ids = [3, 2, 0]`，取 \(E\) 的第 \(3,2,0\) 行得到 \(X\)。本例的计数、编号与矩阵元素都是精确整数。
+
+\[
+E=\begin{pmatrix}1&1\\2&1\\0&1\\1&0\end{pmatrix},
 \qquad
 X=\begin{pmatrix}1&0\\0&1\\1&1\end{pmatrix}
 \]
 
-![词元编号 0、2、1 依次查嵌入表，得到三行两列的输入矩阵](embedding-lookup.svg)
+![词元 hmm、mm、h 的编号为 3、2、0，依次查对应的嵌入行后得到三行两列的输入矩阵](embedding-lookup.svg)
 
-每个样本的 \(X\) 有 \(T\) 行，每一行对应一个序列位置。批量形状写成 \((B,T,d_{\mathrm{model}})\)。同一个词元再次出现，查表时会取到相同的向量。第 4 节再说明如何让计算区分它们的位置。
+### 1.4 代码
+
+下面的代码可以直接运行，依赖 Python 3.12.16 和 NumPy 2.5.5。两轮统计使用 `zip(word, word[1:])` 遍历所有起点，实际合并命中后执行 `i += 2`。程序依次打印语料、每轮词频与规则、编码的中间序列、编号和嵌入矩阵。输出中的数值都用整数，和手算值完全一致。
+
+~~~python
+from collections import Counter
+
+import numpy as np
+
+
+def merge_pair(symbols, pair):
+    merged = []
+    i = 0
+    while i < len(symbols):
+        if symbols[i:i + 2] == pair:
+            merged.append("".join(pair))
+            i += 2
+        else:
+            merged.append(symbols[i])
+            i += 1
+    return tuple(merged)
+
+
+def train_bpe(corpus, steps):
+    words = Counter(tuple(word) for word in corpus.split())
+    print("初始序列及词频", dict(words))
+    rules = []
+    for round_id in range(1, steps + 1):
+        pairs = Counter()
+        for word, count in words.items():
+            for pair in zip(word, word[1:]):
+                pairs[pair] += count
+        if not pairs:
+            break
+        pair = min(pairs, key=lambda p: (-pairs[p], p))
+        rules.append(pair)
+        print(f"第 {round_id} 轮计数", dict(pairs))
+        print(f"第 {round_id} 轮规则", pair, "→", "".join(pair))
+        updated = Counter()
+        for word, count in words.items():
+            updated[merge_pair(word, pair)] += count
+        words = updated
+        print(f"第 {round_id} 轮后", dict(words))
+    return rules
+
+
+def tokenization_demo():
+    corpus = "hmmm hmmm hmm"
+    print("语料", corpus)
+    rules = train_bpe(corpus, steps=2)
+    assert rules == [("m", "m"), ("h", "mm")]
+    assert merge_pair(tuple("hmmm"), rules[0]) == ("h", "mm", "m")
+    vocab = {token: i for i, token in enumerate(("h", "m", "mm", "hmm"))}
+    print("词表", vocab)
+    text = "hmmmm h"
+    symbols = [tuple(word) for word in text.split()]
+    print("编码输入", text, symbols)
+    for round_id, pair in enumerate(rules, 1):
+        symbols = [merge_pair(word, pair) for word in symbols]
+        print(f"编码第 {round_id} 步", symbols)
+    ids = [vocab[token] for word in symbols for token in word]  # shape: (T,)；Python 列表
+    assert ids == [3, 2, 0]
+    print("编号", ids)
+    E = np.array([[1, 1], [2, 1], [0, 1], [1, 0]])  # shape: (4, 2)
+    X = E[ids]  # shape: (3, 2)
+    print("E =\n", E, sep="")
+    print("X =\n", X, sep="")
+    return X
+
+
+tokenization_demo()
+~~~
 
 ## 二、自注意力是基于内容的加权汇总
 
